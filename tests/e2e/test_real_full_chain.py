@@ -36,9 +36,9 @@ _DOC = {
     "openapi": "3.0.3",
     "info": {"title": "real-e2e", "version": "1"},
     "paths": {
-        "/get": {
+        "/tickets": {
             "get": {
-                "operationId": "realE2EGet",
+                "operationId": "realE2EListTickets",
                 "responses": {"200": {"description": "ok"}},
             }
         }
@@ -128,15 +128,15 @@ def _task_done(c: httpx.Client, task_id: int) -> dict | None:
     return data if data["status"] in ("success", "failed") else None
 
 
-def _new_http_case(c: httpx.Client, path: str = "/get") -> int:
+def _new_http_case(c: httpx.Client, path: str = "/tickets") -> int:
     """建一条确定性用例并激活。why：LLM 用例的断言可能对不上目标服务，执行链路需要确定性锚点。"""
     r = c.post(
         "/api/v1/cases",
         json={
-            "name": "真实链路 /get 契约",
+            "name": "真实链路 /tickets 契约",
             "method": "GET",
             "path": path,
-            "operation_id": "realE2EGet",
+            "operation_id": "realE2EListTickets",
             "expected_status": 200,
             "assertions": [{"path": "status_code", "op": "eq", "value": 200}],
         },
@@ -187,10 +187,13 @@ def real_target(monkeypatch) -> Iterator[str]:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    base_url = f"http://127.0.0.1:{port}"
+    # why：票多星业务端点在 /api 前缀下（与真实 bookingAPI 的 context-path 一致）；
+    # /health 是 mock 自身的就绪探针，不带业务前缀
+    root_url = f"http://127.0.0.1:{port}"
+    base_url = f"{root_url}/api"
     try:
-        _wait(lambda: _http_ok(f"{base_url}/health"), timeout=60)
-        # why：本机 settings.yaml 打开了 ERP 鉴权适配，e2e 必须关掉——否则生成脚本会去登 /user/login
+        _wait(lambda: _http_ok(f"{root_url}/health"), timeout=60)
+        # why：本机 settings.yaml 打开了 bookingAPI 鉴权适配，e2e 必须关掉——否则生成脚本会去登 /admin/login
         settings = get_settings()
         monkeypatch.setattr(settings.execution, "base_url", base_url)
         monkeypatch.setattr(settings.execution, "auth_enabled", False)
@@ -280,7 +283,9 @@ def test_real_full_chain_process_level(tmp_path):
     token = settings.security.api_token
     queue = f"e2e-{_free_port()}"
     api_port, target_port = _free_port(), _free_port()
-    base_url = f"http://127.0.0.1:{target_port}"
+    # why：票多星业务端点在 /api 前缀下；/health 是 mock 自身就绪探针，不带业务前缀
+    target_root = f"http://127.0.0.1:{target_port}"
+    base_url = f"{target_root}/api"
     api_url = f"http://127.0.0.1:{api_port}"
     db_file = tmp_path / "e2e.db"
     workspace = tmp_path / "ws"
@@ -310,7 +315,7 @@ def test_real_full_chain_process_level(tmp_path):
 
     try:
         spawn([sys.executable, "scripts/mock_target.py"], "target")
-        _wait(lambda: _http_ok(f"{base_url}/health"), timeout=60)
+        _wait(lambda: _http_ok(f"{target_root}/health"), timeout=60)
 
         # 先起 API（建表 + 收请求），再起 worker：worker 启动扫描会依赖表已存在
         spawn(

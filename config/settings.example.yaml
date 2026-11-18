@@ -39,19 +39,21 @@ celery:
 execution:
   executor: local                     # 执行器：local=平台子进程跑 pytest；jenkins=投递 Jenkins 并回读 JUnit
   workspace_dir: .workspace           # 动态测试文件 / report.xml / HTML 报告
-  base_url: http://httpbin.org        # 被测接口 base_url（写死，Phase 2 再补多环境）
+  base_url: http://127.0.0.1:8088/api # 被测系统：票多星票务平台 bookingAPI（本地后端，context-path=/api）
   pytest_timeout: 300                 # subprocess 超时阈值（来自 config，禁止硬编码）
   command_whitelist: [python, python3*, pytest] # run_cmd 白名单；* 尾缀=前缀匹配（兼容 Linux/Docker 的 python3.12）
   # 被测系统鉴权适配（auth_enabled 时执行层自动登录取 token 注入请求头；凭证走 .env 的 env 名引用）
-  # 示例为管伊佳ERP（X-Access-Token + 密码 MD5 传输）；登录体是 dict，仅支持 yaml 配置
+  # 示例为票多星 bookingAPI（管理员登录 /admin/login，JWT 经 Authorization: Bearer <token> 注入）；
+  # 旧式自定义头（如 jshERP 的 X-Access-Token 裸 token）把 token_header 改回 X-Access-Token、token_prefix 置空即可
   # auth_enabled: true
-  # auth_login_path: /user/login
-  # auth_login_body: {loginName: "{username}", password: "{password}"}
-  # auth_username_env: ERP_TEST_USERNAME
-  # auth_password_env: ERP_TEST_PASSWORD
-  # auth_token_header: X-Access-Token
+  # auth_login_path: /admin/login
+  # auth_login_body: {username: "{username}", password: "{password}"}
+  # auth_username_env: BOOKING_TEST_USERNAME
+  # auth_password_env: BOOKING_TEST_PASSWORD
+  # auth_token_header: Authorization
+  # auth_token_prefix: "Bearer "
   # auth_token_field: data.token
-  # auth_password_encoding: md5
+  # auth_password_encoding: plain
 
 jenkins:                              # Jenkins 集成（execution.executor=jenkins 时生效；全带默认值，未启用不影响启动）
   base_url: ""                        # 如 http://jenkins.internal:8080（留空=未启用）

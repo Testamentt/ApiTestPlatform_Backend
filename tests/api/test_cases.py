@@ -4,7 +4,12 @@ from __future__ import annotations
 
 
 def _create_case(client, **over):
-    payload = {"name": "get", "operation_id": "httpbin_get", "method": "GET", "path": "/get"}
+    payload = {
+        "name": "tickets",
+        "operation_id": "booking_tickets",
+        "method": "GET",
+        "path": "/tickets",
+    }
     payload.update(over)
     return client.post("/api/v1/cases", json=payload)
 
@@ -13,7 +18,7 @@ def test_create_case_201_default_draft(client):
     r = _create_case(client)
     assert r.status_code == 201
     assert r.json()["data"]["status"] == "draft"
-    assert r.json()["data"]["operation_id"] == "httpbin_get"
+    assert r.json()["data"]["operation_id"] == "booking_tickets"
 
 
 def test_create_case_exposes_trust_score(client):
@@ -159,7 +164,7 @@ def test_update_case_shape_gate_rejects_corrupted_row(client, session_factory):
     assert r.status_code == 422
     assert r.json()["code"] == "CASE_INVALID"
     with session_factory() as s:
-        assert s.get(TestCase, cid).name == "get"  # 校验失败 → 一个字段都没改
+        assert s.get(TestCase, cid).name == "tickets"  # 校验失败 → 一个字段都没改
 
 
 def test_update_draft_case_allows_repair_style_update(client, session_factory):

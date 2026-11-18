@@ -13,7 +13,7 @@ services:
       retries: 10
 
   mock:
-    # 本地 mock 目标服务（httpbin 兼容子集，roadmap「演示稳定性」）：执行链路全离线可复现。
+    # 本地 mock 目标服务（票多星 bookingAPI 兼容子集，roadmap「演示稳定性」）：执行链路全离线可复现。
     # 复用后端镜像（含 fastapi/uvicorn），脚本只读卷挂载——改 mock 无需重建镜像
     build: .
     command: python mock_target.py
@@ -44,9 +44,10 @@ services:
       TESTPLATFORM_SECURITY_API_TOKEN: ${TESTPLATFORM_SECURITY_API_TOKEN:-testplatform-dev-token}
       TESTPLATFORM_APP_DOCS_ENABLED: ${TESTPLATFORM_APP_DOCS_ENABLED:-true}
       # why：必须用容器内服务名 mock（127.0.0.1 在容器里指向容器自身，执行链路必然连不通）。
-      # 同名 TESTPLATFORM_EXECUTION_BASE_URL 会被宿主 .env 插值覆盖成 http://127.0.0.1:9999，
+      # 同名 TESTPLATFORM_EXECUTION_BASE_URL 会被宿主 .env 插值覆盖成 http://127.0.0.1:8088/api，
       # 故改用独立的容器专用变量名：宿主 .env 不再干扰，需联真实外网时显式设 TESTPLATFORM_CONTAINER_EXECUTION_BASE_URL。
-      TESTPLATFORM_EXECUTION_BASE_URL: ${TESTPLATFORM_CONTAINER_EXECUTION_BASE_URL:-http://mock:9999}
+      # mock 为票多星 bookingAPI 兼容子集，路径前缀 /api 与真实后端一致。
+      TESTPLATFORM_EXECUTION_BASE_URL: ${TESTPLATFORM_CONTAINER_EXECUTION_BASE_URL:-http://mock:9999/api}
       # why：容器不透传宿主环境变量，密钥不在 compose 里声明就取不到——AI 生成会在
       # openai.OpenAIError: Missing credentials 上直接失败（Worker 里 lru_cache 的 settings
       # 首次读取时就定型，再补环境变量只能重建容器）。默认留空：不配 key 时执行链路照常可用，

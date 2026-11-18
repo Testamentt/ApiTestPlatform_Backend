@@ -77,23 +77,27 @@ class ExecutionSettings(BaseModel):
     # 默认 local 保持既有行为；切换只改配置，不动调用链。
     executor: str = "local"
     workspace_dir: str = ".workspace"
-    base_url: str = "http://httpbin.org"
+    # 被测系统：票多星票务平台（bookingAPI，Spring Boot，context-path=/api）
+    base_url: str = "http://127.0.0.1:8088/api"
     pytest_timeout: int = 300
     # why=含 python3*：代码默认须与 settings.example.yaml 契约对齐——新环境无 settings.yaml 时
     # （如容器内未挂配置）Linux/Docker 的 sys.executable=python3.12 才能过白名单
     command_whitelist: list[str] = ["python", "python3*", "pytest"]
-    # 被测系统鉴权适配（配置驱动，如管伊佳ERP 的 X-Access-Token）。why：扁平字段而非嵌套——
+    # 被测系统鉴权适配（配置驱动，如票多星 bookingAPI 的 Authorization: Bearer JWT）。why：扁平字段而非嵌套——
     # env 合并逻辑（_merge_env_overrides）只支持一级 section.field，嵌套 dict 无法经 env 覆盖；
     # enabled 时执行层生成登录 conftest：session 级登录一次取 token 注入每个请求头，
     # 凭证经 env 名引用（密钥只放 .env），生成的测试文件不含密钥
     auth_enabled: bool = False
-    auth_login_path: str = ""  # 登录接口路径（与 base_url 同源拼接）
+    auth_login_path: str = "/admin/login"  # 登录接口路径（与 base_url 同源拼接）
     auth_login_body: dict = {"username": "{username}", "password": "{password}"}  # 字段名模板
-    auth_username_env: str = "ERP_TEST_USERNAME"
-    auth_password_env: str = "ERP_TEST_PASSWORD"
-    auth_token_header: str = "X-Access-Token"
+    auth_username_env: str = "BOOKING_TEST_USERNAME"
+    auth_password_env: str = "BOOKING_TEST_PASSWORD"
+    auth_token_header: str = "Authorization"
+    # why：JWT 系统要求 `Authorization: Bearer <token>`——前缀与 token 拼接后再注入请求头；
+    # 旧式自定义头（如 jshERP 的 X-Access-Token 裸 token）显式配空串即可回到历史行为
+    auth_token_prefix: str = "Bearer "
     auth_token_field: str = "data.token"  # 登录响应里 token 的点路径
-    auth_password_encoding: str = "plain"  # plain|md5（部分系统密码需摘要后传输）
+    auth_password_encoding: str = "plain"  # plain|md5（部分旧系统密码需摘要后传输）
 
 
 class SwaggerSettings(BaseModel):

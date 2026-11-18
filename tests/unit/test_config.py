@@ -127,3 +127,38 @@ def test_stale_scan_interval_default_and_env_override(monkeypatch):
 def test_pending_timeout_default_is_base_allowance():
     """pending_timeout 仍是基础宽限（600s），队列位置叠加发生在 supervisor 层。"""
     assert get_settings().celery.pending_timeout == 600
+
+
+# ---------- 被测系统鉴权适配（票多星 bookingAPI） ----------
+
+
+def test_auth_token_prefix_env_override(monkeypatch):
+    """Bearer 前缀是配置而非硬编码：JWT 系统（票多星）与旧式自定义头（裸 token）靠它切换。"""
+    monkeypatch.setenv("TESTPLATFORM_EXECUTION_AUTH_TOKEN_PREFIX", "Bearer ")
+    get_settings.cache_clear()
+    try:
+        execution = get_settings().execution
+        assert execution.auth_token_prefix == "Bearer "
+        assert execution.auth_token_header == "Authorization"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_auth_defaults_target_booking_contract():
+    """默认契约对齐票多星：登录取 data.token、明文密码、凭证经 BOOKING_TEST_* 注入。
+
+    why 用 ExecutionSettings() 而非 get_settings()：这是「代码默认值」契约，
+    不应被本地 config/settings.yaml（用户可改成旧系统）影响。
+    """
+    from app.core.config import ExecutionSettings
+
+    execution = ExecutionSettings()
+    assert execution.auth_login_path == "/admin/login"
+    assert execution.auth_token_field == "data.token"
+    assert execution.auth_password_encoding == "plain"
+    assert execution.auth_login_body == {"username": "{username}", "password": "{password}"}
+    assert execution.auth_username_env == "BOOKING_TEST_USERNAME"
+    assert execution.auth_password_env == "BOOKING_TEST_PASSWORD"
+    assert execution.auth_token_header == "Authorization"
+    assert execution.auth_token_prefix == "Bearer "
+    assert execution.base_url.endswith(":8088/api")
