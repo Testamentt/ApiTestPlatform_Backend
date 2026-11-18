@@ -201,7 +201,7 @@
 | :--- | :--- | :--- |
 | `docs/README.md` 拆成两份：公开版只保留文档地图、项目与文档说明、阅读路径、示例数据与过程记录口径、相关文档；写作规范（10 条）、四查清单、机器门禁口径移入新增 `docs/README.internal.md`，并在 `backend/.gitignore` 忽略该文件；同步更新 `README.md`、`docs/` 六篇专题文档与 `roadmap.md` 里指向该页的描述（「文档地图与阅读路径」） | 拆分标准是「读者是谁」：公开页服务外部读者（先读哪篇、事实源在哪），维护规范服务协作者与 AI（格式、四查、门禁）。内部文件不入库，公开仓库不再暴露内部流程；`.gitignore` 用固定路径而非通配，避免误伤同名公开文档 | `git check-ignore docs/README.internal.md` 命中 `.gitignore:54`；`python scripts/doc_check.py` 3/3 exit 0（本地 13 篇受检，CI 检出为 12 篇）；公开页内无「双轨 / 镜像 / 面试 / RULES / 四查 / 印记」残留；doc-study 镜像已同步为新公开版内容 |
 
-## 2026-11-12 · 文档与注释「去 AI 味」纪律 + 机器门禁（已完成）
+## 2026-11-12 · 文档与注释措辞规范 + 机器门禁（已完成）
 
 | 落点（改了什么） | 关键设计取舍 | 验证 |
 | :--- | :--- | :--- |
@@ -212,7 +212,7 @@
 
 ## 2026-11-12 · AI 生成语义校验与真实质量评分（第一批已完成）
 
-> 方案与实测数据见 [plans/2026-11-12-generation-semantic-validation.md](plans/2026-11-12-generation-semantic-validation.md)。
+> 方案与实测数据见本地过程文档 `docs/plans/2026-11-12-generation-semantic-validation.md`（plans/ 不入库，故不给链接）。
 
 - [x] 第一批：格式底噪修复 → 语义校验（`generation_validators.py`）→ 逐条 `trust_score` + `quality_flags` → 删除 `ai_confidence` → 前端展示扣分原因 → 去重与 `max_length`
 - [x] confirm 侧语义校验：`_extract_contract` 补 `method`/`path`/`response_schemas`，`contract_from_snapshot` 适配器，`_revalidate_for_active` 跑 `validate_case`（error 级拒绝激活，无快照/旧快照/未知 op 降级放行）

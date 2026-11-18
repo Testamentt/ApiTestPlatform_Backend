@@ -1,5 +1,5 @@
 # 本项目编码格式：UTF-8（无 BOM）。
-"""文档与注释「去 AI 味」纪律门禁的守卫测试。
+"""文档与注释措辞规范门禁的守卫测试。
 
 被测对象：`scripts/doc_hygiene.py`（规则见 `RULES.md` §20）。
 
@@ -60,7 +60,7 @@ class TestRealDocumentationIsClean:
         rules = hygiene.run(ROOT)
         failed = [f"{r.code}（{len(r.problems)} 项）" for r in rules if not r.ok]
         assert not failed, (
-            "去 AI 味门禁未通过："
+            "措辞规范门禁未通过："
             + "、".join(failed)
             + "\n按 RULES.md §20 改：编号改自解释描述、过程叙述改设计表述、"
             "自贬改「边界 + 取舍 + 下一步」、套话删除、私有路径改公开路径。"

@@ -109,5 +109,5 @@ Jenkins 流水线的「静态检查 + 文档门禁」阶段同样调用。
 ## 8. 相关文档
 
 - [../README.md](../README.md) — 项目入口
-- [README.internal.md](README.internal.md) — 文档写作与维护规范
+- `docs/README.internal.md` — 文档写作规范与维护说明（该文件不入库，仅本地维护者可见，故不给链接）
 - [scripts/doc_check.py](../scripts/doc_check.py) — 文档结构门禁（与本门禁同批执行）

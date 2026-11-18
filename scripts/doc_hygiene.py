@@ -1,5 +1,5 @@
 # 本项目编码格式：UTF-8（无 BOM）。
-"""文档与注释的「去 AI 味」纪律门禁：把可机械判定的部分固化成脚本。
+"""文档与注释的措辞规范门禁：把可机械判定的部分固化成脚本。
 
 规则源头见 `RULES.md` §20。本脚本只做机器能判的部分，语义判断仍靠人：
   蓄意写歪的动机说明、编造的数字、错的技术事实，正则一律抓不到。
@@ -316,7 +316,7 @@ DOC_PATTERNS = (
     ("D3", SELF_DEPRECATE_RE, "出现自贬/自曝措辞，改为「边界 + 取舍原因 + 下一步」"),
     ("D4", AI_PHRASE_RE, "出现生成式套话，删除"),
     ("D5", UNPUBLIC_RE, "指向未公开文件或本机路径，改为公开文档路径或不写"),
-    ("D6", PHASE_RE, "出现已废除的交付阶段编号，改用能力名（见 RULES.md §21）"),
+    ("D6", PHASE_RE, "出现已废除的交付阶段编号，改用能力名"),
 )
 
 CODE_PATTERNS = (
@@ -401,9 +401,7 @@ def emit(rule: RuleResult) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """解析参数。why：默认指向脚本父目录的上一级（backend/），也允许指向任意仓库根做预检。"""
-    parser = argparse.ArgumentParser(
-        description="文档与注释的「去 AI 味」纪律门禁（D1–D5，规则见 RULES.md §20）"
-    )
+    parser = argparse.ArgumentParser(description="文档与注释的措辞规范门禁（D1–D6）")
     parser.add_argument(
         "--root",
         type=Path,
@@ -421,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误：--root 下没有 docs/ 目录，疑似路径不对：{root}", file=sys.stderr)
         return 2
 
-    print("文档与注释「去 AI 味」纪律门禁：内部编号 / 过程叙述 / 自贬 / 套话 / 未公开引用")
+    print("文档与注释措辞规范门禁：内部编号 / 过程叙述 / 自贬 / 套话 / 未公开引用 / 阶段编号")
     print(f"  根目录：{root}")
     print()
 
