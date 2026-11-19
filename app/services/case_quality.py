@@ -22,6 +22,13 @@ PENALTY_UNKNOWN_ASSERTION_CAP = 30
 PENALTY_NO_FIELD_ASSERTION = 10
 PENALTY_PARSE_WARNINGS = 20
 PENALTY_DUPLICATE = 10
+# why：前置条件与期望自相矛盾的用例（positive 却期望 401）必然拿不到期望码，
+# 但它的错不在「期望码没声明」而在「用例设计错了」——必须单独扣分，否则
+# 人工审核看到 warning 却看不出它比同分用例更该先看。
+PENALTY_AUTH_CASE_WARN = 10
+# 负向用例请求体不完整是预期行为（校验器降级放行），但降级不等于无代价：
+# 不扣分的话「body 缺一半必填的 400 用例」与完整正向用例同分，审核队列失去排序依据。
+PENALTY_BODY_SHAPE_WARN = 5
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,33 @@ def score_case(
         )
         flags.append(
             QualityFlag(f"断言字段不在响应 schema 中（{len(unknown_assertions)} 条）", penalty)
+        )
+
+    # 只对 warn 级扣分：error 级在生成链路入库口就已被拒，走不到评分这一步。
+    # why 不按条数累加：同一用例的前置条件只有一个，多条该规则违规是重复表述而非多个缺陷
+    auth_warns = [
+        v for v in violations if v.rule == "auth_case_expects_success" and v.level == "warn"
+    ]
+    if auth_warns:
+        flags.append(
+            QualityFlag(
+                "前置条件与期望状态码自相矛盾（带有效鉴权却期望 401/403）", PENALTY_AUTH_CASE_WARN
+            )
+        )
+
+    # 负向用例的请求体不完整是预期行为（prompt 明确要求覆盖缺必填），所以校验器把它降成
+    # warn；但「降级放行」不等于「没代价」——扣分让它在审核队列里排在后面，否则
+    # 一条 body 缺一半必填字段的 400 用例会和完整正向用例同分，审核顺序就失去意义。
+    body_shape_warns = [
+        v
+        for v in violations
+        if v.rule in ("body_missing_required", "body_unknown_key") and v.level == "warn"
+    ]
+    if body_shape_warns:
+        flags.append(
+            QualityFlag(
+                "负向用例的请求体与 schema 不符（缺必填/多余字段）", PENALTY_BODY_SHAPE_WARN
+            )
         )
 
     # why：只有接口声明了可枚举的响应字段时才要求字段层断言——216 个 op 的 200 响应是

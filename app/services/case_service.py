@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -21,6 +22,17 @@ from app.services.generation_validators import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _utcnow() -> datetime:
+    """UTC naive 时间。
+
+    why 不用 `datetime.now()`：项目全部时间戳是 UTC naive（前端补 Z 显示），本地时区会让
+    「生成→确认」的耗时算错整整一个时区偏移，而且这种错在界面上看不出来。
+    why 与 execution_service/task_service/generation_service 各自持有一份同名私有函数：本仓
+    不做跨模块的时间工具收敛，按既有惯例跟随——为两行函数新建公共模块会带来更多耦合。
+    """
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class CaseService:
@@ -87,6 +99,9 @@ class CaseService:
         self._revalidate_for_active(case)
         case.status = CaseStatus.ACTIVE
         case.reviewer = reviewer  # 批准人落库（责任可审计）
+        # why 记确认时刻：采纳率要回答「生成后多久被人采纳」，只有 updated_at 答不了——
+        # 它会被后续任何字段改动（含 active 被改回 draft）刷新。
+        case.confirmed_at = _utcnow()
         try:
             self.session.commit()
         except SQLAlchemyError:

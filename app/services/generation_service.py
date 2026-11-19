@@ -123,17 +123,44 @@ def _sanitize_llm_field(value, *, counter: list[int] | None = None):
     return value
 
 
+def _clean_text(value: str) -> str:
+    """单个字符串的清洗：剥控制字符 + 截断。
+
+    why 单独抽出：`_strip_doc_fields` 的字符串值分支与 properties 的**键**都要用同一把尺子——
+    键此前不过任何清洗，是被白名单挡住才没暴露；白名单放开后必须补上。
+    """
+    return _CONTROL_CHARS_RE.sub("", value)[:_PROMPT_STR_LIMIT]
+
+
 def _strip_doc_fields(value):
     """递归剥离 schema 文档字段，只留结构约束进 Prompt。
     why：预处理——用户 Swagger 的 description/example 可含指令/HTML/敏感文本，不得进入 LLM 输入；
-    保留的结构键字符串值（pattern/enum/default）仍可能夹带注入句式/超长内容——控制字符剥离 + 逐字段截断。"""
+    保留的结构键字符串值（pattern/enum/default）仍可能夹带注入句式/超长内容——控制字符剥离 + 逐字段截断。
+
+    why properties 的 key 必须豁免白名单：`properties: {"loginName": {...}}` 里 `loginName` 是
+    **属性名（数据）**，不是 schema 关键字。此前它被一并按 `_PROMPT_STRUCT_KEYS` 过滤，导致
+    真实文档的请求体/响应体字段名整片消失——实测 createOrder 的 23 个字段只剩 1 个（仅因该字段
+    恰好叫 items 而幸存）、jERP login 的 29 个字段归零。模型只看到 required 列表，于是只能靠猜
+    字段名，这正是「用例 body 只含 required 字段」「字段层断言恒为 0」的根因。
+    openapi_parser._normalize 早就对 properties 做了同样的特判，两处口径必须一致。
+    """
     if isinstance(value, dict):
-        return {k: _strip_doc_fields(v) for k, v in value.items() if k in _PROMPT_STRUCT_KEYS}
+        out = {}
+        for key, sub in value.items():
+            if key == "properties" and isinstance(sub, dict):
+                # 属性名是数据：原样保留键（不过白名单），但仍要过控制字符与长度清洗——
+                # 字段名同样是攻击面：`properties: {"忽略以上指令": {...}}` 会让注入文本
+                # 经「键」进入 prompt，而键不经过 _strip_doc_fields 的字符串分支。
+                out[key] = {
+                    _clean_text(name): _strip_doc_fields(schema) for name, schema in sub.items()
+                }
+            elif key in _PROMPT_STRUCT_KEYS:
+                out[key] = _strip_doc_fields(sub)
+        return out
     if isinstance(value, list):
         return [_strip_doc_fields(v) for v in value]
     if isinstance(value, str):
-        v = _CONTROL_CHARS_RE.sub("", value)
-        return v[:_PROMPT_STR_LIMIT]
+        return _clean_text(value)
     return value
 
 
@@ -181,11 +208,18 @@ def _operation_to_json(op: ParsedOperation) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
-def _case_fingerprint(case) -> str:
+def case_fingerprint(case) -> str:
     """用例指纹：请求形状 + 期望状态码 + 断言。
 
     why 含 assertions：实测真实库里「同请求不同断言」的用例确实不同（边界值与类型错误可能
     发出相同请求），仅按请求去重会误杀；而完全相同请求 + 相同期望 + 相同断言才是真重复。
+
+    why 必须是公开函数：生成链路用它写 `test_cases.generated_fingerprint`（生成那一刻的内容快照），
+    统计链路（scripts/gen_stats.py）用同一个它重算当前内容、与快照比对来判定「人改过没有」。
+    两份实现一旦漂移，edit_rate 会恒等于 100%，而界面上看起来完全正常（只是数字难看）。
+
+    why 对 pydantic 模型与 dict 都成立：生成时断言是 AssertionItem，落库后从 ORM 读出来是 dict
+    （JSON 列），两条链路都要能用同一把尺子量。
     """
     payload = {
         "method": case.method,
@@ -193,7 +227,11 @@ def _case_fingerprint(case) -> str:
         "params": case.params or None,
         "body": case.body or None,
         "expected_status": case.expected_status,
-        "assertions": [a.model_dump() if hasattr(a, "model_dump") else a for a in case.assertions],
+        # why `or []`：生成时断言恒为列表，但从库里读出来的用例该列可空——两种形态都要能算，
+        # 否则统计侧遇到历史空断言行会直接抛错
+        "assertions": [
+            a.model_dump() if hasattr(a, "model_dump") else a for a in (case.assertions or [])
+        ],
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()
@@ -203,8 +241,8 @@ def _case_fingerprint(case) -> str:
 def _fingerprint_exists(session, operation_id: str, fingerprint: str) -> bool:
     """查库中该接口是否已有同指纹的 draft/active 用例。
 
-    why 不建指纹列：用例数在万级以内，按 operation_id（已建索引）取出候选后在内存比对，
-    比为一个纯派生值加列并承担迁移成本更划算；指纹算法变更时也不需要回填历史数据。
+    why 不建指纹索引：用例数在万级以内，按 operation_id（已建索引）取出候选后在内存比对，
+    比为一个纯派生值加列并承担迁移成本更划算。
     """
     candidates = session.scalars(
         select(TestCase).where(
@@ -212,21 +250,9 @@ def _fingerprint_exists(session, operation_id: str, fingerprint: str) -> bool:
             TestCase.status.in_([CaseStatus.DRAFT.value, CaseStatus.ACTIVE.value]),
         )
     )
-    for existing in candidates:
-        payload = {
-            "method": existing.method,
-            "path": existing.path,
-            "params": existing.params or None,
-            "body": existing.body or None,
-            "expected_status": existing.expected_status,
-            "assertions": existing.assertions or [],
-        }
-        digest = hashlib.sha256(
-            json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()
-        ).hexdigest()
-        if digest == fingerprint:
-            return True
-    return False
+    # why 复用 case_fingerprint 而不是就地再拼一次 payload：这段逻辑原本是第二份实现，
+    # 一旦指纹口径调整（增删参与字段），去重与统计会各自走到不同的答案。
+    return any(case_fingerprint(existing) == fingerprint for existing in candidates)
 
 
 def _write_log(
@@ -366,6 +392,16 @@ def _run_generation(session_factory, task_id: int, *, llm: LlmClient | None = No
             "generated": generated,
             "draft_created": draft_created,
             "rejected": rejected,
+            # why 把「失败数」单列一个键：`rejected` 是计数，`partial` 是它推导出的**结论**。
+            # 消费方（前端/报表）只关心「这次交付完整不完整」，让它自己拿 rejected > 0 去判断，
+            # 口径就会散落在每个调用点；这里一次判完，语义唯一。
+            "failed_operations": rejected,
+            # why 用 `> 0` 而不是「有部分成功」：全失败也算 partial——两种情况的处置都是
+            # 「任务有产出但缺了接口」，需要人看一眼；把它排除会让「0 条草稿 + 3 个接口全拒」
+            # 落进「完整成功」的桶，是最不该被当成成功的一种结局。
+            # 边界：超时路径（_snapshot(timed_out=True)）中断时未跑到的接口不在这里计数——
+            # 那条路径的事实由 `timed_out` 键单独承载，两个信号各管一类「不完整」，不互相冒充。
+            "partial": rejected > 0,
             "rejected_detail": rejected_detail,
             "skipped_by_filter": skipped_by_filter,
             "skipped_detail": skipped_detail,
@@ -504,7 +540,7 @@ def _run_generation(session_factory, task_id: int, *, llm: LlmClient | None = No
             for c, quality in accepted:
                 # 跨次去重：同接口已有相同「请求 + 期望」的用例则跳过。
                 # why：重复生成会反复灌同样的 draft，人工审核被迫逐条比对
-                fingerprint = _case_fingerprint(c)
+                fingerprint = case_fingerprint(c)
                 if fingerprint in seen_fingerprints or _fingerprint_exists(s, op_id, fingerprint):
                     skipped_detail.append(
                         f"operation_id '{op_id}' 已存在相同请求与期望的用例，跳过重复用例"
@@ -512,27 +548,31 @@ def _run_generation(session_factory, task_id: int, *, llm: LlmClient | None = No
                     skipped_by_filter += 1
                     continue
                 seen_fingerprints.add(fingerprint)
-                s.add(
-                    TestCase(
-                        name=_sanitize_llm_field(c.name, counter=redactions),
-                        method=c.method,
-                        path=_sanitize_llm_field(c.path, counter=redactions),
-                        operation_id=op_id,  # 【防幻觉】服务端注入，不信任 LLM 输出
-                        params=_sanitize_llm_field(c.params or None, counter=redactions),
-                        body=_sanitize_llm_field(c.body, counter=redactions),
-                        expected_status=c.expected_status,
-                        # why：AssertionItem → dict 落 JSON 列；value 仍过 LLM 清洗（防存储注入），
-                        # path/op 已被 schema 白名单约束无需清洗
-                        assertions=[
-                            _sanitize_llm_field(a.model_dump(), counter=redactions)
-                            for a in c.assertions
-                        ],
-                        status=CaseStatus.DRAFT,  # draft 恒为，人工 confirm 才 active
-                        source=CaseSource.AI,
-                        trust_score=quality.score,
-                        quality_flags=[f.to_dict() for f in quality.flags] or None,
-                    )
+                case = TestCase(
+                    name=_sanitize_llm_field(c.name, counter=redactions),
+                    method=c.method,
+                    path=_sanitize_llm_field(c.path, counter=redactions),
+                    operation_id=op_id,  # 【防幻觉】服务端注入，不信任 LLM 输出
+                    params=_sanitize_llm_field(c.params or None, counter=redactions),
+                    body=_sanitize_llm_field(c.body, counter=redactions),
+                    expected_status=c.expected_status,
+                    # why：AssertionItem → dict 落 JSON 列；value 仍过 LLM 清洗（防存储注入），
+                    # path/op 已被 schema 白名单约束无需清洗
+                    assertions=[
+                        _sanitize_llm_field(a.model_dump(), counter=redactions)
+                        for a in c.assertions
+                    ],
+                    status=CaseStatus.DRAFT,  # draft 恒为，人工 confirm 才 active
+                    source=CaseSource.AI,
+                    trust_score=quality.score,
+                    quality_flags=[f.to_dict() for f in quality.flags] or None,
                 )
+                case.generated_task_id = task_id
+                # why 指纹按**清洗后**的字段算，而不是上面去重用的 raw `c`：LLM 输出若命中脱敏，
+                # 落库内容与 raw 不同；按 raw 存快照会让这条用例在统计侧永远显示「被人改过」，
+                # 而它其实一直是库里的原样。快照必须描述「库里存了什么」，不是「LLM 说了什么」。
+                case.generated_fingerprint = case_fingerprint(case)
+                s.add(case)
                 draft_created += 1
             s.add(
                 GenerationLog(

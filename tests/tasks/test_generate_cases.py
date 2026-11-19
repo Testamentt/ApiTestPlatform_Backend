@@ -55,6 +55,10 @@ def test_generate_task_success(session_factory, monkeypatch):
         assert len(cases) == 1
         assert cases[0].operation_id == "listUsers"  # 服务端注入
         assert s.query(GenerationLog).count() == 1  # 审计日志
+        # 无一接口失败 → 不是 partial。why 必须断言 False 而不是「取假值即可」：
+        # 这个键漏写时 Python 的 .get() 会静默给出 None，只有显式断言才抓得到漏埋
+        assert task.result_summary["partial"] is False
+        assert task.result_summary["failed_operations"] == 0
 
 
 def test_generate_task_validation_failed(session_factory, monkeypatch):
@@ -67,6 +71,9 @@ def test_generate_task_validation_failed(session_factory, monkeypatch):
         assert "校验失败" in task.result_summary["rejected_detail"][0]["reason"]
         assert s.query(TestCase).count() == 0  # 不建坏用例
         assert s.query(GenerationLog).one().status == "validation_failed"
+        # 有接口被拒 → partial 为 True，且失败数可直接读（消费方不必再拿 rejected 推）
+        assert task.result_summary["partial"] is True
+        assert task.result_summary["failed_operations"] == 1
 
 
 def test_generate_task_parse_failure(session_factory, monkeypatch):

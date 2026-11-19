@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from app.services.case_quality import (
+    PENALTY_AUTH_CASE_WARN,
+    PENALTY_BODY_SHAPE_WARN,
     PENALTY_DUPLICATE,
     PENALTY_NO_FIELD_ASSERTION,
     PENALTY_PARSE_WARNINGS,
@@ -56,6 +58,53 @@ def test_parse_warnings_penalized():
 def test_duplicate_penalized():
     q = score_case([], has_field_assertion=True, duplicate=True)
     assert q.score == 100 - PENALTY_DUPLICATE
+
+
+def test_body_shape_warn_penalized():
+    """负向用例的请求体不完整被降级放行，但降级不等于零代价。
+
+    不扣分的话「body 缺一半必填的 400 用例」与完整正向用例同分，
+    人工审核队列就失去排序依据——分数存在的意义就是把可疑的排在前面。
+    """
+    q = score_case([_v("body_missing_required", "warn")], has_field_assertion=True)
+    assert q.score == 100 - PENALTY_BODY_SHAPE_WARN
+    assert q.flags[0].penalty == PENALTY_BODY_SHAPE_WARN
+
+
+def test_body_shape_error_level_not_scored():
+    """error 级不扣分：它在入库口就已被拒，走不到评分（与 auth 规则同口径）。"""
+    q = score_case([_v("body_missing_required", "error")], has_field_assertion=True)
+    assert q.score == 100
+    assert q.flags == []
+
+
+def test_auth_case_warn_penalized():
+    """前置条件与期望自相矛盾（带有效鉴权却期望 401）必须扣分。
+
+    没有这条时 warn 只被记录、不减分——人工审核看到 warning 却看不出它比同分用例
+    更该先看，规则等于噪音。
+    """
+    q = score_case([_v("auth_case_expects_success", "warn")], has_field_assertion=True)
+    assert q.score == 100 - PENALTY_AUTH_CASE_WARN
+    assert q.flags[0].penalty == PENALTY_AUTH_CASE_WARN
+
+
+def test_auth_case_error_level_not_scored():
+    """error 级不参与扣分：它在生成链路入库口就已被拒，走不到评分。
+
+    这条防的是「同一条问题的 error 与 warn 都被扣一遍」——那会让分数比实际缺陷更难看，
+    而 error 用例根本不会出现在库里的 draft 列表中。
+    """
+    q = score_case([_v("auth_case_expects_success", "error")], has_field_assertion=True)
+    assert q.score == 100
+    assert q.flags == []
+
+
+def test_auth_case_warn_not_accumulated_by_count():
+    """同一规则多条不重复扣：一条用例只有一个前置条件，多报是重复表述而非多个缺陷。"""
+    violations = [_v("auth_case_expects_success", "warn") for _ in range(3)]
+    q = score_case(violations, has_field_assertion=True)
+    assert q.score == 100 - PENALTY_AUTH_CASE_WARN
 
 
 def test_penalties_accumulate_and_floor_at_zero():

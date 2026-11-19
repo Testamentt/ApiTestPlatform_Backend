@@ -11,9 +11,14 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from app.models.enums import CaseType
 from app.utils.openapi_parser import ParsedOperation
 
 _PATH_PARAM_RE = re.compile(r"\{[^}]+\}")
+
+# 「整个响应不可判」的哨兵前缀。why 不用空串或 None：_under_opaque 靠字符串前缀匹配，
+# 哨兵必须是不可能与真实断言路径碰撞的形态；用尖括号保证它永远不会是合法 AssertionItem.path。
+_ROOT_OPAQUE = "<root>"
 
 ViolationLevel = Literal["error", "warn"]
 
@@ -191,10 +196,16 @@ def _walk(schema: Any, prefix: str, leaves: set[str], opaque: set[str]) -> None:
             _walk(sub, f"{prefix}.{key}" if prefix else key, leaves, opaque)
         return
     if "items" in schema:
-        # why 不给空前缀拼 []：根就是数组时产出的 `[]` 不是合法断言路径
-        # （AssertionItem 要求字母开头），会误导调用方拼出非法断言
-        if prefix:
-            _walk(schema["items"], f"{prefix}[]", leaves, opaque)
+        # 响应根就是数组：无法表达元素断言，整棵树标为「不可判」而非「字段不存在」。
+        # why：AssertionItem 的 path 正则要求字母开头（`items.0.id` 靠 items 这个键起始），
+        # 根数组没有这个键——`0.id` 过不了入参校验，工具层根本写不出合法断言。
+        # 此时报 assertion_path_unknown 等于惩罚「文档的响应形态」，是系统性误杀
+        # （ERP 文档实测 33 个 op 的 200 就是根数组）。
+        if not prefix:
+            opaque.add(_ROOT_OPAQUE)
+            return
+        # 键下面挂数组（正常形态）：元素内部路径记成 `items[].name`
+        _walk(schema["items"], f"{prefix}[]", leaves, opaque)
         return
     # 无 properties 的 object / 自由 map：内部字段不可判，记前缀后放行
     if schema.get("type") == "object" or "additionalProperties" in schema:
@@ -215,6 +226,10 @@ def _assertion_target(path: str) -> str:
 
 
 def _under_opaque(path: str, opaque: set[str]) -> bool:
+    # 整个响应不可判（根数组 / 根标量）：任何字段断言都放行。
+    # why 与前缀匹配分开判：哨兵不代表某棵子树，而是「这个 schema 判不了任何路径」。
+    if _ROOT_OPAQUE in opaque:
+        return True
     for prefix in opaque:
         if path == prefix or path.startswith(prefix + ".") or path.startswith(prefix + "[]"):
             return True
@@ -263,6 +278,16 @@ def validate_case(case, contract: CaseContract) -> list[Violation]:
             )
 
     # 规则 4：body 顶层字段必须在 schema 里（error，仅当 properties 可枚举时）
+    #
+    # why 按期望码分级：prompt 规则 1 明确要求覆盖「缺必填 / 类型错误」，负向用例的请求体
+    # 天然不完整——用正向契约去卡它必然恒拒，等于让 prompt 要求产出的那一整类用例
+    # 结构性归零（实测 rejected 明细里 createOrder/login 全是这一条）。
+    # 违反契约的其实是「正向用例该带合法请求体」这个隐含假设，而不是接口归属本身：
+    # - 期望 2xx：请求体不合法 = 这条正向用例一定跑不通 → error
+    # - 期望 4xx：不完整正是它要验的东西 → warn（降分留痕，不进执行池的错）
+    # 边界：method/path 不符**任何情况下都是 error**（那是打错接口，与负向用例无关，
+    # 放宽它等于打开「DELETE 打到 GET 接口」的越权面）。
+    expects_failure = case.expected_status >= 400
     body = case.body
     if isinstance(body, dict) and body:
         if contract.body_properties:
@@ -271,8 +296,15 @@ def validate_case(case, contract: CaseContract) -> list[Violation]:
                 violations.append(
                     Violation(
                         rule="body_unknown_key",
-                        level="error",
-                        detail=f"body 含 schema 未定义字段 {sorted(unknown)}",
+                        level="warn" if expects_failure else "error",
+                        detail=(
+                            f"body 含 schema 未定义字段 {sorted(unknown)}"
+                            + (
+                                "（负向用例可能是故意发多余字段，降级放行）"
+                                if expects_failure
+                                else ""
+                            )
+                        ),
                     )
                 )
             missing = contract.body_required - set(body)
@@ -280,8 +312,11 @@ def validate_case(case, contract: CaseContract) -> list[Violation]:
                 violations.append(
                     Violation(
                         rule="body_missing_required",
-                        level="error",
-                        detail=f"body 缺必填字段 {sorted(missing)}",
+                        level="warn" if expects_failure else "error",
+                        detail=(
+                            f"body 缺必填字段 {sorted(missing)}"
+                            + ("（负向用例故意缺必填，降级放行）" if expects_failure else "")
+                        ),
                     )
                 )
         else:
@@ -331,6 +366,31 @@ def validate_case(case, contract: CaseContract) -> list[Violation]:
                     detail=f"断言字段 {raw_path} 不在响应 schema 中，已知叶子 {sorted(leaves)[:6]}",
                 )
             )
+
+    # 规则 7：case_type 必须与 expected_status 自洽（error / warn 分级见下）
+    case_type = getattr(case, "case_type", None) or CaseType.POSITIVE
+    if case_type in (CaseType.ANONYMOUS, CaseType.INVALID_TOKEN) and case.expected_status < 400:
+        # why error：这类用例的前置条件在渲染层就是「不带/带错鉴权头」，期望 2xx 自相矛盾——
+        # 放进执行池只会稳定失败，且失败原因（401 vs 200）与用例本意完全无关。
+        violations.append(
+            Violation(
+                rule="auth_case_expects_success",
+                level="error",
+                detail=f"case_type={case_type} 表示鉴权应失败，"
+                f"但 expected_status={case.expected_status} 期望成功",
+            )
+        )
+    elif case_type == CaseType.POSITIVE and case.expected_status in (401, 403):
+        # why 只 warn：文档可能确实没声明 4xx、也可能这条正向用例就是在探鉴权边界。
+        # 降分并记录，但不拒——误杀一条合法探索用例比放过一条低分用例更伤生成率。
+        violations.append(
+            Violation(
+                rule="auth_case_expects_success",
+                level="warn",
+                detail=f"case_type=positive 会带有效 token，"
+                f"expected_status={case.expected_status} 可能永远拿不到（应改用 anonymous/invalid_token）",
+            )
+        )
 
     return violations
 
