@@ -8,7 +8,20 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from app.core.config import get_settings
+from app.models.enums import CaseType
 from app.schemas.assertion import AssertionItem
+
+# 生成的用例文件在 pytest 运行时读这个变量覆盖 base_url。why 独立于 execution.base_url：
+# 同一批用例可能要搬到另一套环境执行（联调机 / CI / 预发），那里只改环境变量即可指过去，
+# 不必重新生成、也不必改平台配置。注意它只能在**执行侧**环境设置——平台进程的 .env
+# 里出现同名键会被配置段解析当成未知 section 而启动即报错（配置层 extra=forbid 的既有口径）。
+# 生成文件运行时读的 base_url 覆盖变量。why 必须用这个名字而不是 TESTPLATFORM_BASE_URL：
+# config._merge_env_overrides 把任意 TESTPLATFORM_<section>_<field> 拆成两段注入嵌套配置，
+# 而 Settings 是 extra="forbid"——`TESTPLATFORM_BASE_URL` 会被拆成 section=`base`，
+# 平台进程一旦在 .env 里带上它就**启动即 ValidationError**（实测）。用
+# TESTPLATFORM_EXECUTION_BASE_URL 则正好映射到 execution.base_url，与 .env.example、
+# docker-compose 里的既有约定同名同义：同一个变量既改平台配置，也改生成产物的执行目标。
+_BASE_URL_ENV = "TESTPLATFORM_EXECUTION_BASE_URL"
 
 # why：点路径取值函数随用例文件生成（每个文件自包含，pytest 按模块独立收集）；
 # 数字段取数组下标，dict 取键，取不到/非容器一律返回 None——字段断言失败而非 error，
@@ -84,12 +97,41 @@ def render_test_file(case) -> str:
     # repr 保证无裸换行（换行转义为 \n 字面量），注释不解析转义序列，二者叠加后注入必然失效。
     # 其余字段（path/method/params/body/base_url/header 名）已用 !r 进字符串字面量，无注入风险。
     safe_name = f"{case.name!r}"
-    if ex.auth_enabled:
-        # why：被测系统需要登录态时，token 由 workspace conftest 的 session fixture 提供，
-        # 用例文件只引用 fixture——登录细节/凭证不进用例，AI 生成链路对 headers 无感知
+    # why 不用 getattr(case, "case_type", CaseType.POSITIVE)：ORM 实例在 INSERT 前该属性是 None
+    # （列默认值由 server_default 在写库时生效），只给 getattr 兜底会让存量对象拿到 None
+    # 而落到非 positive 分支。`or` 把「属性缺失」与「属性为 None」统一收敛为 positive——
+    # 这是存量行为不变的根据。
+    case_type = getattr(case, "case_type", None) or CaseType.POSITIVE
+    if case_type == CaseType.ANONYMOUS:
+        # why：匿名用例不注入任何鉴权头（验「未登录应被拒」）。签名必须是 ()——
+        # 若沿用 (token)，pytest 会先跑 conftest 的 session 登录 fixture 并成功登录，
+        # 「测无 token 应 401」反而变成一次带有效 token 的请求，用例恒不可证伪。
         request_line = (
             f"    r = httpx.request({case.method!r}, url, params={params!r}, "
-            f"json={body!r}, headers={{{ex.auth_token_header!r}: token}}, timeout={timeout})\n"
+            f"json={body!r}, timeout={timeout})\n"
+        )
+        signature = "()"
+    elif case_type == CaseType.INVALID_TOKEN:
+        # why：值必须是「有内容但非法」的固定串——`Bearer ` + 空串 在多数网关被判定为
+        # 格式错误，落到与「验签失败」不同的分支，验不到目标逻辑。
+        # why 不按 auth_enabled 分流：该类型的语义就是「头存在且值非法」，与有没有 token
+        # fixture 无关；跟随 auth_enabled 退化成不带头就重回「与 200 用例渲染同一个请求」。
+        invalid_token = f"{ex.auth_token_prefix}invalid-token-for-test"
+        request_line = (
+            f"    r = httpx.request({case.method!r}, url, params={params!r}, "
+            f"json={body!r}, headers={{{ex.auth_token_header!r}: {invalid_token!r}}}, "
+            f"timeout={timeout})\n"
+        )
+        signature = "()"
+    elif ex.auth_enabled:
+        # why：被测系统需要登录态时，token 由 workspace conftest 的 session fixture 提供，
+        # 用例文件只引用 fixture——登录细节/凭证不进用例，AI 生成链路对 headers 无感知。
+        # token_prefix 非空时渲染「前缀 + token」（JWT 的 Authorization: Bearer <token>），
+        # 空串则原样注入 token（旧式自定义头如 X-Access-Token）。
+        token_expr = f"{ex.auth_token_prefix!r} + token" if ex.auth_token_prefix else "token"
+        request_line = (
+            f"    r = httpx.request({case.method!r}, url, params={params!r}, "
+            f"json={body!r}, headers={{{ex.auth_token_header!r}: {token_expr}}}, timeout={timeout})\n"
         )
         signature = "(token)"
     else:
@@ -99,12 +141,16 @@ def render_test_file(case) -> str:
         )
         signature = "()"
     assertion_stmts, needs_payload = _render_assertion_stmts(case)
-    parts = [f"# case {case.id}: {safe_name}\nimport httpx\n\n\n"]
+    # why 生成文件需要 os：url 在 pytest 运行时读 TESTPLATFORM_BASE_URL 覆盖 base_url，
+    # 同一批用例才能搬到另一套环境执行而不必重新生成
+    parts = [f"# case {case.id}: {safe_name}\nimport os\n\nimport httpx\n\n\n"]
     if needs_payload:
         parts.append(_DIG_SRC)
         parts.append("\n\n")
     parts.append(f"def test_{case.id}{signature}:\n")
-    parts.append(f"    url = {base_url!r} + {case.path!r}\n")
+    # why 括号不可省：`or` 优先级低于 `+`，写成 `env or base + path` 时一旦 env 有值就
+    # 只剩 env（path 被 `or` 短路丢掉），所有用例都打到 base_url 根上。
+    parts.append(f"    url = (os.environ.get({_BASE_URL_ENV!r}) or {base_url!r}) + {case.path!r}\n")
     parts.append(request_line)
     parts.append(f"    assert r.status_code == {case.expected_status}  # 契约层基线\n")
     if needs_payload:
@@ -129,7 +175,7 @@ def render_conftest() -> str:
         "import httpx\n"
         "import pytest\n"
         "\n"
-        f"BASE_URL = {ex.base_url!r}\n"
+        f"BASE_URL = os.environ.get({_BASE_URL_ENV!r}) or {ex.base_url!r}\n"
         f"LOGIN_PATH = {ex.auth_login_path!r}\n"
         f"LOGIN_BODY = {ex.auth_login_body!r}\n"
         f"USERNAME_ENV = {ex.auth_username_env!r}\n"

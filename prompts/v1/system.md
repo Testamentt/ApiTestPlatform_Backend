@@ -3,6 +3,13 @@
 
 ## 生成规则
 1. 必须覆盖用例类型：正向 / 缺必填 / 类型错误 / 枚举合法与非法 / 边界越界 / 鉴权异常 / 资源不存在。
+   其中「正向」与「资源不存在」以外的用例类型，按下面的 case_type 取值标注前置条件（缺省为 positive）：
+   - positive：带有效鉴权头，用于正向 / 缺必填 / 类型错误 / 枚举 / 边界越界；
+   - anonymous：不带鉴权头，用于「未登录应被拒绝」；
+   - invalid_token：带鉴权头但值无效，用于「验签失败」；
+   - missing_resource：请求头同 positive，path 带一个不存在的主键，用于「资源不存在」。
+   鉴权异常用例必须按 anonymous / invalid_token 标注，且 expected_status 应为 401 或 403；
+   anonymous / invalid_token 的用例不得期望 2xx。
 2. 请求数据只能使用接口定义中出现的字段与合法值，不得凭空编造字段（防幻觉）。
 3. 每个接口生成 2-5 条用例；expected_status 必须基于接口定义（2xx 成功、4xx 失败）。
 4. 每条用例 assertions 至少 1 条：必须含契约层断言
@@ -16,12 +23,13 @@
 {"cases": [
   {"name": "创建用户-正向", "method": "POST", "path": "/users",
    "params": {}, "body": {"username": "alice"},
-   "expected_status": 201,
+   "expected_status": 201, "case_type": "positive",
    "assertions": [{"path": "status_code", "op": "eq", "value": 201}]}
 ]}
 
 ## 字段白名单
 method ∈ GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS
+case_type ∈ positive/anonymous/invalid_token/missing_resource
 expected_status 为整数；params/body 为对象或 null；
 assertions 为数组且至少 1 条，每项 {"path": 响应字段路径或 status_code, "op": "eq"|"ne"|"contains"|"exists", "value": 期望值}；
 path 仅允许字母开头的点路径（数组下标用数字段，如 items.0.id）。

@@ -8,6 +8,7 @@ import types
 from types import SimpleNamespace
 
 import pytest
+from app.models.enums import CaseType
 from app.models.test_case import TestCase
 from app.utils.case_generator import render_conftest, render_test_file
 
@@ -25,7 +26,7 @@ def test_renders_valid_python():
         name="get users",
         method="GET",
         path="/get",
-        operation_id="httpbin_get",
+        operation_id="booking_tickets",
         expected_status=200,
         status="active",
     )
@@ -65,16 +66,16 @@ def test_name_injection_escaped():
         name=malicious,
         method="GET",
         path="/get",
-        operation_id="httpbin_get",
+        operation_id="booking_tickets",
         expected_status=200,
         status="active",
     )
     src = render_test_file(case)
     tree = ast.parse(src)  # 语法必须合法（旧实现此步即 SyntaxError）
     count, node_types = _top_level_structure(src)
-    # 模块级应只有 import httpx + def test_9；注入的 import os / os.system 调用不得成为节点
-    assert count == 2, f"注入代码成为模块级节点: {node_types}"
-    assert node_types == ["Import", "FunctionDef"]
+    # 模块级应只有 import os + import httpx + def test_9；注入的 import os / os.system 调用不得成为节点
+    assert count == 3, f"注入代码成为模块级节点: {node_types}"
+    assert node_types == ["Import", "Import", "FunctionDef"]
     # AST 中不存在对 os.system 的调用
     system_calls = [
         n
@@ -88,14 +89,44 @@ def test_name_injection_escaped():
 
 
 def test_auth_mode_renders_token_fixture_and_header(monkeypatch):
-    # why：被测系统需登录态（如 ERP X-Access-Token）——签名注入 fixture + headers 注入 token
+    # why：被测系统需登录态（票多星 bookingAPI：Authorization: Bearer <token>）——
+    # 签名注入 fixture + headers 注入「前缀 + token」，前缀来自 config 而非写死在渲染层
     monkeypatch.setattr(
         "app.utils.case_generator.get_settings",
-        lambda: _settings_with(auth_enabled=True, auth_token_header="X-Access-Token"),
+        lambda: _settings_with(
+            auth_enabled=True,
+            auth_token_header="Authorization",
+            auth_token_prefix="Bearer ",
+        ),
     )
     case = TestCase(
         id=3,
         name="auth get",
+        method="GET",
+        path="/tickets",
+        operation_id="booking_tickets",
+        expected_status=200,
+        status="active",
+    )
+    src = render_test_file(case)
+    compile(src, "<test>", "exec")  # 语法必须合法
+    assert f"def test_{case.id}(token):" in src
+    assert "headers={'Authorization': 'Bearer ' + token}" in src
+
+
+def test_auth_mode_legacy_custom_header_without_prefix(monkeypatch):
+    # why：旧式被测系统（如 jshERP）用自定义头且 token 裸传——auth_token_prefix 置空即回到历史行为
+    monkeypatch.setattr(
+        "app.utils.case_generator.get_settings",
+        lambda: _settings_with(
+            auth_enabled=True,
+            auth_token_header="X-Access-Token",
+            auth_token_prefix="",
+        ),
+    )
+    case = TestCase(
+        id=4,
+        name="legacy auth get",
         method="GET",
         path="/depot/list",
         operation_id="depot_list",
@@ -103,31 +134,229 @@ def test_auth_mode_renders_token_fixture_and_header(monkeypatch):
         status="active",
     )
     src = render_test_file(case)
-    compile(src, "<test>", "exec")  # 语法必须合法
-    assert f"def test_{case.id}(token):" in src
+    compile(src, "<test>", "exec")
     assert "headers={'X-Access-Token': token}" in src
 
 
 def test_render_conftest_valid_and_no_secret_leak(monkeypatch):
     # why：凭证只经环境变量在 pytest 运行时读取——生成文件里绝不能出现密码明文
-    monkeypatch.setenv("ERP_TEST_PASSWORD", "super-secret-123")
+    monkeypatch.setenv("BOOKING_TEST_PASSWORD", "super-secret-123")
     monkeypatch.setattr(
         "app.utils.case_generator.get_settings",
         lambda: _settings_with(
             auth_enabled=True,
-            base_url="http://127.0.0.1:9999/jshERP-boot",
-            auth_login_path="/user/login",
-            auth_login_body={"loginName": "{username}", "password": "{password}"},
-            auth_password_encoding="md5",
+            base_url="http://127.0.0.1:8088/api",
+            auth_login_path="/admin/login",
+            auth_login_body={"username": "{username}", "password": "{password}"},
+            auth_username_env="BOOKING_TEST_USERNAME",
+            auth_password_env="BOOKING_TEST_PASSWORD",
+            auth_password_encoding="plain",
         ),
     )
     src = render_conftest()
     compile(src, "<conftest>", "exec")
     assert 'scope="session"' in src
-    assert "'/user/login'" in src
-    assert "md5" in src
+    assert "'/admin/login'" in src
+    assert "'plain'" in src
     assert "super-secret-123" not in src
-    assert "ERP_TEST_PASSWORD" in src  # 凭证经 env 名引用
+    assert "BOOKING_TEST_PASSWORD" in src  # 凭证经 env 名引用
+
+
+# ---------- case_type 三态渲染 ----------
+
+# why 这组测试的存在理由：渲染层曾经对整批用例注入同一个有效 token，
+# 「期望 401」与「期望 200」的用例渲染出逐字节相同的请求——反向用例结构上不可证伪
+# （要么必红，要么恒真）。三态分支即修复，因此断言必须钉住「渲染出的字节确实不同」。
+
+
+def _case_of_type(case_id: int, case_type, monkeypatch, **overrides) -> TestCase:
+    """构造指定 case_type 的用例；默认开启鉴权（三态差异只在鉴权场景下才有意义）。"""
+    cfg = {
+        "auth_enabled": True,
+        "auth_token_header": "Authorization",
+        "auth_token_prefix": "Bearer ",
+    }
+    cfg.update(overrides)  # 调用方可覆盖头名/前缀，不必重复传已默认的键
+    monkeypatch.setattr("app.utils.case_generator.get_settings", lambda: _settings_with(**cfg))
+    case = TestCase(
+        id=case_id,
+        name="typed case",
+        method="GET",
+        path="/tickets",
+        operation_id="booking_tickets",
+        expected_status=200,
+        status="active",
+    )
+    case.case_type = case_type
+    return case
+
+
+def test_anonymous_renders_no_auth_header_and_no_fixture(monkeypatch):
+    """无 token 用例：既不能带头，也不能声明 token fixture。
+
+    why 后半句才是关键：若签名沿用 (token)，pytest 会先执行 conftest 的 session 登录
+    fixture 并成功登录——一条「测未登录应被拒」的用例反而先做了一次成功登录。
+    """
+    src = render_test_file(_case_of_type(21, CaseType.ANONYMOUS, monkeypatch))
+    compile(src, "<test>", "exec")
+    assert "def test_21():" in src
+    assert "(token)" not in src  # 不得请求 token fixture
+    assert "headers=" not in src  # 不得注入任何鉴权头
+    assert "Authorization" not in src
+
+
+def test_invalid_token_renders_invalid_header_and_no_fixture(monkeypatch):
+    """错 token 用例：头必须在，且值必须是非空固定串。"""
+    src = render_test_file(_case_of_type(22, CaseType.INVALID_TOKEN, monkeypatch))
+    compile(src, "<test>", "exec")
+    assert "def test_22():" in src
+    assert "(token)" not in src
+    assert "headers={'Authorization': 'Bearer invalid-token-for-test'}" in src
+    # why：`Bearer ` + 空串 多数网关判格式错误，落到与「验签失败」不同的分支
+    assert "'Bearer '" not in src
+
+
+def test_positive_unchanged_renders_fixture_and_token(monkeypatch):
+    """正向分支一行不改：既有 519 个用例全走这条，改动必红。"""
+    src = render_test_file(_case_of_type(23, CaseType.POSITIVE, monkeypatch))
+    assert "def test_23(token):" in src
+    assert "headers={'Authorization': 'Bearer ' + token}" in src
+
+
+def test_missing_resource_renders_as_positive(monkeypatch):
+    """资源不存在：不改请求头，只要求 path 带不存在的主键——故与 positive 同形。"""
+    src = render_test_file(_case_of_type(24, CaseType.MISSING_RESOURCE, monkeypatch))
+    assert "def test_24(token):" in src
+    assert "headers={'Authorization': 'Bearer ' + token}" in src
+
+
+def test_case_type_missing_or_none_falls_back_to_positive(monkeypatch):
+    """存量兼容：大量夹具直接构造 TestCase(...) 不加 case_type，其属性在 INSERT 前为 None。"""
+    monkeypatch.setattr(
+        "app.utils.case_generator.get_settings", lambda: _settings_with(auth_enabled=True)
+    )
+    plain = TestCase(
+        id=25,
+        name="legacy",
+        method="GET",
+        path="/tickets",
+        operation_id="booking_tickets",
+        expected_status=200,
+        status="active",
+    )
+    assert getattr(plain, "case_type", "MISSING") is None  # 前提本身就值得钉住
+    src = render_test_file(plain)
+    assert "def test_25(token):" in src  # 落到正向分支，而非某个异常分支
+
+    plain.case_type = None
+    assert "def test_25(token):" in render_test_file(plain)
+
+
+def test_same_case_three_types_render_different_bytes(monkeypatch):
+    """回归的权威断言：四种前置条件不得渲染出相同请求。"""
+    rendered = {
+        ct: render_test_file(_case_of_type(26, ct, monkeypatch))
+        for ct in (
+            CaseType.POSITIVE,
+            CaseType.ANONYMOUS,
+            CaseType.INVALID_TOKEN,
+            CaseType.MISSING_RESOURCE,
+        )
+    }
+    # positive 与 missing_resource 刻意同形；其余三者两两不同
+    assert rendered[CaseType.POSITIVE] == rendered[CaseType.MISSING_RESOURCE]
+    assert rendered[CaseType.ANONYMOUS] != rendered[CaseType.POSITIVE]
+    assert rendered[CaseType.INVALID_TOKEN] != rendered[CaseType.POSITIVE]
+    assert rendered[CaseType.ANONYMOUS] != rendered[CaseType.INVALID_TOKEN]
+
+
+def test_invalid_token_respects_configured_prefix(monkeypatch):
+    """错 token 也必须走配置的前缀：裸传头的旧式系统前缀为空串。"""
+    src = render_test_file(
+        _case_of_type(
+            27,
+            CaseType.INVALID_TOKEN,
+            monkeypatch,
+            auth_token_header="X-Access-Token",
+            auth_token_prefix="",
+        )
+    )
+    assert "headers={'X-Access-Token': 'invalid-token-for-test'}" in src
+
+
+# ---------- base_url 运行时覆盖 ----------
+
+
+def test_url_line_reads_env_override_at_runtime(monkeypatch):
+    """base_url 可在 pytest 运行时经环境变量覆盖：不重新生成就能指到另一套环境。
+
+    why 必须实际 exec 一次：只断言渲染文本的话，`env or base + path` 这种优先级写错
+    （path 被 or 短路丢掉）在文本断言下照样通过，只有真跑一遍才暴露。
+    """
+    monkeypatch.setattr(
+        "app.utils.case_generator.get_settings", lambda: _settings_with(auth_enabled=False)
+    )
+    case = TestCase(
+        id=28,
+        name="url case",
+        method="GET",
+        path="/tickets",
+        operation_id="booking_tickets",
+        expected_status=200,
+        status="active",
+    )
+    src = render_test_file(case)
+    compile(src, "<test>", "exec")
+    assert "os.environ.get('TESTPLATFORM_EXECUTION_BASE_URL')" in src
+    assert "import os" in src
+
+    seen: list[str] = []
+    fake = types.ModuleType("httpx")
+    fake.request = lambda method, url, **kw: (
+        seen.append(url),
+        SimpleNamespace(status_code=200, json=lambda: None),
+    )[1]
+    monkeypatch.setitem(sys.modules, "httpx", fake)
+    ns: dict = {}
+    exec(compile(src, "<gen>", "exec"), ns)
+
+    monkeypatch.delenv("TESTPLATFORM_EXECUTION_BASE_URL", raising=False)
+    ns["test_28"]()
+    assert seen[-1].endswith("/tickets")  # 缺省用 config 的 base_url
+
+    monkeypatch.setenv("TESTPLATFORM_EXECUTION_BASE_URL", "http://staging.local:9000/v2")
+    ns["test_28"]()
+    # why 必须校验 path 仍在：覆盖只替换 base_url，不得把请求打到根路径上
+    assert seen[-1] == "http://staging.local:9000/v2/tickets"
+
+
+def test_url_override_empty_env_falls_back_to_config(monkeypatch):
+    """空串视为未设置：CI 里 `TESTPLATFORM_EXECUTION_BASE_URL=` 这种写法不该把所有用例打到根路径。"""
+    monkeypatch.setattr(
+        "app.utils.case_generator.get_settings",
+        lambda: _settings_with(auth_enabled=False, base_url="http://cfg.local/api"),
+    )
+    case = TestCase(
+        id=29,
+        name="url case",
+        method="GET",
+        path="/tickets",
+        operation_id="booking_tickets",
+        expected_status=200,
+        status="active",
+    )
+    seen: list[str] = []
+    fake = types.ModuleType("httpx")
+    fake.request = lambda method, url, **kw: (
+        seen.append(url),
+        SimpleNamespace(status_code=200, json=lambda: None),
+    )[1]
+    monkeypatch.setitem(sys.modules, "httpx", fake)
+    monkeypatch.setenv("TESTPLATFORM_EXECUTION_BASE_URL", "")
+    ns: dict = {}
+    exec(compile(render_test_file(case), "<gen>", "exec"), ns)
+    ns["test_29"]()
+    assert seen[-1] == "http://cfg.local/api/tickets"
 
 
 # ---------- 断言引擎渲染 ----------
@@ -148,7 +377,7 @@ def _case_with_assertions(case_id: int, assertions) -> TestCase:
 
 def _exec_with_fake_response(monkeypatch, status_code=200, payload=None):
     """exec 渲染产物（假 httpx 无网络），返回命名空间。why：验证断言逻辑真实可执行。"""
-    # why：本仓库 .env auth_enabled=true（jshERP 被测系统）——渲染签名默认带 token fixture，
+    # why：本仓库 .env auth_enabled=true（票多星 bookingAPI 被测系统）——渲染签名默认带 token fixture，
     # 断言执行测试统一关闭鉴权，与免鉴权用例口径一致
     monkeypatch.setattr(
         "app.utils.case_generator.get_settings", lambda: _settings_with(auth_enabled=False)
@@ -172,9 +401,9 @@ def test_assertions_rendered_dig_and_message():
     assert "_dig(payload, 'data.id') == 7" in src
     assert f"case {case.id} 断言失败: path=data.id op=eq" in src
     assert "payload = r.json()" in src  # 有字段断言才渲染 payload 解析块
-    # 模块级结构：import + _dig + test（注入防护的权威断言口径同 test_name_injection_escaped）
+    # 模块级结构：import os + import httpx + _dig + test（注入防护的权威断言口径同 test_name_injection_escaped）
     nodes = [type(n).__name__ for n in ast.parse(src).body]
-    assert nodes == ["Import", "FunctionDef", "FunctionDef"]
+    assert nodes == ["Import", "Import", "FunctionDef", "FunctionDef"]
 
 
 def test_no_field_assertions_no_payload_block():
@@ -183,7 +412,7 @@ def test_no_field_assertions_no_payload_block():
     compile(src, "<test>", "exec")
     assert "_dig" not in src  # 纯契约层断言不生成取值函数
     nodes = [type(n).__name__ for n in ast.parse(src).body]
-    assert nodes == ["Import", "FunctionDef"]
+    assert nodes == ["Import", "Import", "FunctionDef"]
 
 
 def test_rendered_assertion_fails_with_message(monkeypatch):
@@ -238,7 +467,7 @@ def test_assertion_value_injection_neutralized():
     src = render_test_file(case)
     tree = ast.parse(src)  # 语法必须合法
     nodes = [type(n).__name__ for n in tree.body]
-    assert nodes == ["Import", "FunctionDef", "FunctionDef"]
+    assert nodes == ["Import", "Import", "FunctionDef", "FunctionDef"]
     system_calls = [
         n
         for n in ast.walk(tree)

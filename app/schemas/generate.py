@@ -7,6 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.models.enums import CaseType
 from app.schemas.assertion import AssertionItem
 from app.schemas.case import HTTP_METHODS, STATUS_CODE_MAX, STATUS_CODE_MIN
 
@@ -33,6 +34,10 @@ class GeneratedCase(BaseModel):
     # why：LLM 断言输出同样逐条过 AssertionItem（path/op 白名单，extra=forbid）——
     # 非法断言在 LLM 校验层即整 case 拒绝，不落库不渲染
     assertions: list[AssertionItem] = []
+    # why 默认 positive：LLM 不输出该字段时落正向，现有产出与 prompt 之外的调用方不受影响。
+    # why 不在这里放 headers：LLM 不该有权指定具体请求头值——它只声明前置条件类型，
+    # 请求头由渲染层按 case_type + execution.auth_* 配置推导（否则密钥面会经 LLM 打开）。
+    case_type: CaseType = CaseType.POSITIVE
 
     @field_validator("path")
     @classmethod
