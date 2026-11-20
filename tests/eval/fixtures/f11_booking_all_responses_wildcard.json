@@ -1,0 +1,18 @@
+{
+  "name": "booking_all_responses_wildcard",
+  "mode": "parser",
+  "coverage": ["no_response_schema"],
+  "description": "全量口径：bookingapi 96 个 operation 的响应 content 全部是 */*，parser 只认 application/json，因此全部 96 个响应 schema 均为 None。why 单看一个 op 说明不了「这是文档级现象还是个别现象」；这条把「无响应 schema」从个例升格为可复核的事实，也解释了为什么 bookingapi 类 fixture 的 min_field_assertions_per_case 只能是 0。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "all_operations": true
+  },
+  "expect": {
+    "parser": {
+      "total_operations": 96,
+      "operations_with_declared_response_schema": 0,
+      "all_operation_response_codes": ["200", "400", "500"],
+      "parse_warnings": 0
+    }
+  }
+}

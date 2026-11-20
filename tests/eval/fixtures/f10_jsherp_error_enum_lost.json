@@ -1,0 +1,32 @@
+{
+  "name": "jsherp_error_enum_lost",
+  "mode": "parser",
+  "coverage": ["enum"],
+  "description": "GET /error：唯一带 enum 的真实素材（ModelAndView.status 有 64 个枚举值），但它挂在 content:text/html 下。why 这条是「已知缺口探针」：parser 只解析 application/json，enum 永远进不了 prompt/contract。将来若有人把 parser 扩展成支持任意 media type，本断言会红，强制重新生成 baseline。",
+  "document": {
+    "file": "docs/examples/jsherp-openapi3.json",
+    "operation_ids": ["errorHtmlUsingGET"]
+  },
+  "expect": {
+    "op_contract": {
+      "operation_id": "errorHtmlUsingGET",
+      "method": "GET",
+      "path": "/error",
+      "param_names": [],
+      "body_required": [],
+      "response_codes": ["200", "401", "403", "404"],
+      "response_schema_declared": false
+    },
+    "parser": {
+      "response_status": "200",
+      "response_media_type": "text/html",
+      "response_schema_declared": false,
+      "raw_enum": {
+        "schema": "ModelAndView",
+        "property": "status",
+        "values_count": 64
+      },
+      "gap_note": "enum 存在于 components.schemas.ModelAndView.properties.status，但响应 media type 是 text/html，被 parser 按 media type 丢弃（app/utils/openapi_parser.py 只取 content['application/json']）。修 parser 后此处必须变红并更新 baseline。"
+    }
+  }
+}

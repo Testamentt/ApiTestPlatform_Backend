@@ -1,0 +1,24 @@
+{
+  "name": "booking_top_level_bearer_only",
+  "mode": "parser",
+  "coverage": ["auth"],
+  "description": "全量鉴权口径：security 只有文档级的 [{Bearer: []}]，96 个 operation 没有一个声明自己的 security。why 这决定 LLM 如何推断 case_type —— 它拿不到 per-op 鉴权声明，只能靠「全站需鉴权」这个顶层事实推理；而这正是三态渲染存在的前提（anonymous/invalid_token 用例若被渲染成带有效 token，期望 401 必然恒假）。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "all_operations": true
+  },
+  "expect": {
+    "parser": {
+      "total_operations": 96,
+      "top_level_security": ["Bearer"],
+      "security_scheme": {
+        "name": "Bearer",
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "operations_with_own_security": 0,
+      "parser_exposes_security": false,
+      "note": "ParsedOperation 没有 security 字段（parse_openapi 不提取鉴权信息），故 case_type 只能由 prompt 规则与人工/LLM 判断给出——这不是缺陷，是当前设计边界。"
+    }
+  }
+}

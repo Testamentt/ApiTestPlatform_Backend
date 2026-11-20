@@ -1,0 +1,35 @@
+{
+  "name": "jsherp_user_login_nested_ref",
+  "mode": "parser",
+  "coverage": ["ref_nested", "required_fields"],
+  "description": "ERP 登录：请求体 $ref 到 29 字段的 UserEx（但文档没声明任何 required），响应 $ref BaseResponseInfo（code 为已知叶子，data 为裸 object）。why 同时覆盖「大 $ref 请求体」「文档不声明必填」「响应 opaque 节点放行」三种口径。",
+  "document": {
+    "file": "docs/examples/jsherp-openapi3.json",
+    "operation_ids": ["loginUsingPOST"]
+  },
+  "expect": {
+    "op_contract": {
+      "operation_id": "loginUsingPOST",
+      "method": "POST",
+      "path": "/user/login",
+      "param_names": [],
+      "body_required": [],
+      "body_properties_count": 29,
+      "response_codes": ["200", "201", "401", "403", "404"],
+      "response_schema_declared": true
+    },
+    "parser": {
+      "request_body_required": [],
+      "request_body_properties_include": ["id", "password", "username"],
+      "response_status": "200",
+      "response_schema_leaves": ["code"],
+      "response_schema_opaque": ["data"],
+      "assertion_allowance": {
+        "code": true,
+        "data.anything.deep": true,
+        "nonexistent": false
+      },
+      "why_nonexistent_false": "哨兵 _ROOT_OPAQUE 只能放行根数组形态；对象形态下 data 之外的未知字段仍必须被判 assertion_path_unknown，否则「为放行而放行」会把断言校验整体废掉。"
+    }
+  }
+}

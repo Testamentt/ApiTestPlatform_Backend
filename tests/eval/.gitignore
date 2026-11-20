@@ -1,0 +1,5 @@
+# 本项目编码格式：UTF-8（无 BOM）。
+# 本目录是新增的测试包，仓库根目录没有 .gitignore；在此单独忽略字节码，
+# 避免 `git add tests/eval` 时把 __pycache__ 一并提交。
+__pycache__/
+*.py[cod]

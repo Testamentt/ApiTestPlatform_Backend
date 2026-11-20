@@ -1,0 +1,47 @@
+{
+  "name": "booking_upload_binary_body",
+  "mode": "live",
+  "coverage": [
+    "required_fields",
+    "no_response_schema"
+  ],
+  "description": "文件上传：requestBody 是 multipart/binary 形态（schema 只有 file:string/binary），不是 JSON 对象。why 这是最容易让 LLM 编造 JSON 字段体的素材——若它把 file 当成普通字符串字段并在 body 里塞额外 key，body_unknown_key 会拒掉；若它照抄成 JSON，至少应保持在 schema 内。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "uploadTicketImage"
+    ]
+  },
+  "operation_ids": [
+    "uploadTicketImage"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "uploadTicketImage",
+      "method": "POST",
+      "path": "/admin/files/upload",
+      "param_names": [],
+      "body_required": [
+        "file"
+      ],
+      "body_properties_count": 1,
+      "request_body_required_flag": false,
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "requestBody.required=false 但 schema.required=['file'] —— parser 的 contract.required 取后者，两者不一致是真实文档的事实，不是 fixture 写错。"
+  }
+}

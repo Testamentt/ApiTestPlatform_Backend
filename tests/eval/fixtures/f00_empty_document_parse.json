@@ -1,0 +1,20 @@
+{
+  "name": "empty_document_fails_at_parse",
+  "mode": "failure",
+  "coverage": ["empty_document"],
+  "description": "空文档（paths 为空）必须在 parse 阶段失败：不产生 draft，也不消耗一次 LLM 调用。why 这是评估集的成本闸门——解析错误花的是零成本，LLM 调用花的是真金白银。",
+  "document": {
+    "openapi": "3.0.3",
+    "info": { "title": "empty", "version": "1" },
+    "paths": {}
+  },
+  "expect": {
+    "failure": {
+      "error_stage": "parse",
+      "error_code": "INVALID_SWAGGER",
+      "error_msg_contains": "无有效 operation",
+      "llm_calls": 0,
+      "draft_count": 0
+    }
+  }
+}

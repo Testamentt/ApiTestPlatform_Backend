@@ -1,0 +1,50 @@
+{
+  "name": "booking_cancel_order_path_param",
+  "mode": "live",
+  "coverage": [
+    "positive_crud",
+    "required_fields",
+    "no_response_schema"
+  ],
+  "description": "取消订单：必填 path 参数 {id} + 请求体存在但无 required 字段（CancelOrderRequest 没声明 required）。why path 参数实例化（/orders/{id} → /orders/1）是语义校验 path_matches 的考点；同时验证「body 无 required 时不得误报 missing_required」。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "cancelOrder"
+    ]
+  },
+  "operation_ids": [
+    "cancelOrder"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "cancelOrder",
+      "method": "PUT",
+      "path": "/orders/{id}/cancel",
+      "param_names": [
+        "id"
+      ],
+      "path_params": [
+        "id"
+      ],
+      "body_required": [],
+      "body_properties_count": 2,
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "body_required=[] 但 body_properties 非空：body 若非空，未知 key 仍会被 body_unknown_key 拒；missing_required 不触发。"
+  }
+}

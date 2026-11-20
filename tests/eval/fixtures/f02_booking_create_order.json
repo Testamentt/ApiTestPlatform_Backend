@@ -1,0 +1,52 @@
+{
+  "name": "booking_create_order",
+  "mode": "live",
+  "coverage": [
+    "positive_crud",
+    "required_fields",
+    "ref_nested",
+    "no_response_schema"
+  ],
+  "description": "下单：正向 CRUD 写 + 5 个必填字段 + $ref 两层嵌套（CreateOrderRequest.items[] → OrderItemRequest）+ 响应 */*。why 必填与嵌套同时出现，最容易暴露「编造字段」与「漏必填」；LLM 输出错 key 会被语义校验 error 级拒掉，故 max_rejected 容 1。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "createOrder"
+    ]
+  },
+  "operation_ids": [
+    "createOrder"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "createOrder",
+      "method": "POST",
+      "path": "/orders",
+      "param_names": [],
+      "body_required": [
+        "contactName",
+        "contactPhone",
+        "items",
+        "sessionId",
+        "ticketId"
+      ],
+      "body_properties_count": 13,
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "嵌套 $ref 的校验入口是 body_unknown_key / body_missing_required（error 级），一旦 LLM 编造 items 内字段就会被拒——这正是「必拒」类用例的来源。"
+  }
+}

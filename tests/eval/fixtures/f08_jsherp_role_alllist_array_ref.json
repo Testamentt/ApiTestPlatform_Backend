@@ -1,0 +1,33 @@
+{
+  "name": "jsherp_role_alllist_array_ref",
+  "mode": "parser",
+  "coverage": ["ref_nested"],
+  "description": "角色列表：响应是「根数组 + items 为 $ref Role」，Role 展开出 10 个字段。why 这是根数组形态的唯一真实素材——它能验证 parser 的 $ref 展开，以及「根数组整棵不可判」时断言应被放行而不是误判为编造字段。",
+  "document": {
+    "file": "docs/examples/jsherp-openapi3.json",
+    "operation_ids": ["allListUsingGET"]
+  },
+  "expect": {
+    "op_contract": {
+      "operation_id": "allListUsingGET",
+      "method": "GET",
+      "path": "/role/allList",
+      "param_names": [],
+      "body_required": [],
+      "response_codes": ["200", "401", "403", "404"],
+      "response_schema_declared": true
+    },
+    "parser": {
+      "response_status": "200",
+      "response_schema_type": "array",
+      "response_items_properties_include": ["deleteFlag", "enabled", "id", "name"],
+      "response_items_properties_count": 10,
+      "assertion_allowance": {
+        "items.0.name": true,
+        "name": true,
+        "some.deep.path": true
+      },
+      "why_allow_all": "根数组没有可用的起始键（AssertionItem.path 要求字母开头，0.id 过不了入参正则），schema_leaves 只能返回空集并把整棵标为 _ROOT_OPAQUE；此时任何字段断言都不可判定，放行是唯一正确处置（判定就是误杀）。"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "name": "booking_login_token_source",
+  "mode": "live",
+  "coverage": [
+    "auth",
+    "required_fields"
+  ],
+  "description": "登录（token 源头）：鉴权链路的入口接口，2 个必填字段。why 单独成 fixture 是为了把「鉴权异常用例」与「正向接口覆盖」分开计量——登录接口本身不需要鉴权头，它的 case_type 判定与全站需鉴权的接口不同，混在一起会让 must_cover_case_types 变成噪声。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "login"
+    ]
+  },
+  "operation_ids": [
+    "login"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "login",
+      "method": "POST",
+      "path": "/user/login",
+      "param_names": [],
+      "body_required": [
+        "password",
+        "username"
+      ],
+      "body_properties_count": 2,
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "平均值下限比其它 bookingapi fixture 低 5 分：登录是鉴权正/反用例都必然出现的接口，4xx 用例占比天然更高。authorization 三态的 invalid_token 覆盖放在 f12（全站需鉴权）里断言，不在这里重复计量。"
+  }
+}

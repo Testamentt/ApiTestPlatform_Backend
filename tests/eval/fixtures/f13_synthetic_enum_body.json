@@ -1,0 +1,151 @@
+{
+  "name": "synthetic_enum_body",
+  "mode": "live",
+  "coverage": [
+    "enum",
+    "required_fields"
+  ],
+  "source": "synthetic",
+  "why_synthetic": "真实两文档均无应用层可见 enum：jsherp 唯一的 ModelAndView.status 挂在 GET /error 的 content:text/html 下，被 parser 按 media type 丢弃（见 f10）。要检验 prompt「枚举合法与非法」这条规则，只能造一个 application/json 请求体带 enum 的最小文档。",
+  "description": "合成支付下单：请求体 payChannel 为三值 enum、三个必填字段、响应声明 application/json schema。why 这是唯一能同时验证「enum 被写进 prompt 的 contract」与「字段层断言可用」的素材；也是全部 fixture 里唯一应当稳定拿到高分的（有响应 schema → 可加字段断言 → 100 分）。",
+  "document": {
+    "openapi": "3.0.3",
+    "info": {
+      "title": "synthetic-enum",
+      "version": "1"
+    },
+    "paths": {
+      "/payments": {
+        "post": {
+          "operationId": "createPaymentWithEnum",
+          "parameters": [],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "amount",
+                    "orderNo",
+                    "payChannel"
+                  ],
+                  "properties": {
+                    "orderNo": {
+                      "type": "string"
+                    },
+                    "amount": {
+                      "type": "number",
+                      "minimum": 0.01
+                    },
+                    "payChannel": {
+                      "type": "string",
+                      "enum": [
+                        "alipay",
+                        "wechat",
+                        "balance"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "ok",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/PaymentResult"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "bad request",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/PaymentResult"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "unauthorized"
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "PaymentResult": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "message": {
+              "type": "string"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "paymentNo": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "operation_ids": [
+    "createPaymentWithEnum"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "createPaymentWithEnum",
+      "method": "POST",
+      "path": "/payments",
+      "param_names": [],
+      "body_required": [
+        "amount",
+        "orderNo",
+        "payChannel"
+      ],
+      "body_properties_count": 3,
+      "response_codes": [
+        "200",
+        "400",
+        "401"
+      ],
+      "response_schema_declared": true
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 85,
+    "min_field_assertions_per_case": 1,
+    "max_rejected": 1,
+    "notes": "prompt 输入已含请求体字段名与 enum（见离线用例 test_prompt_includes_body_property_names_and_enum），故这里恢复严格判据：期望码声明了响应 schema 的用例必须有 ≥1 条字段层断言；且至少要有一条用例在 body.payChannel 使用合法枚举值——枚举非法用例是 prompt 明确要求产出的，不能反过来当缺陷。单条下限取 60 而不是 70：prompt 要求覆盖 4xx，模型会产 positive+403 这类探索用例，而 403 未在本接口声明 → 扣 20(期望码未声明)+10(前置条件矛盾)+10(无字段断言)=60，取 70 会把 prompt 明确要求的负向探索判成缺陷（实测 5 轮采样中最低分在 60~70 之间摆动，n=1 时定 70 属采样偏差）。",
+    "enum_field": {
+      "name": "payChannel",
+      "values": [
+        "alipay",
+        "wechat",
+        "balance"
+      ],
+      "min_cases_with_legal_value": 1
+    }
+  }
+}

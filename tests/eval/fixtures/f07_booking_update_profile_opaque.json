@@ -1,0 +1,44 @@
+{
+  "name": "booking_update_profile_optional_body",
+  "mode": "live",
+  "coverage": [
+    "positive_crud",
+    "no_response_schema"
+  ],
+  "description": "更新个人资料：PUT + 请求体 6 个字段全部可选（无 required）。why 与 f05 互补——f05 有 path 参数而 body 有 properties，这里无 path 参数且 body 全可选，用来验证「无 required 的 PUT 不会因 missing_required 误拒」。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "updateProfile"
+    ]
+  },
+  "operation_ids": [
+    "updateProfile"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "updateProfile",
+      "method": "PUT",
+      "path": "/user/profile",
+      "param_names": [],
+      "body_required": [],
+      "body_properties_count": 6,
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "响应是 ResultObject 但挂在 */* 下，parser 只认 application/json → response_schema_declared=false。断言不得写成 data.nickname 之类（会因无 schema 而不被校验，等于无效用例）。"
+  }
+}

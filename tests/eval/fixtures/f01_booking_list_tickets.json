@@ -1,0 +1,54 @@
+{
+  "name": "booking_list_tickets",
+  "mode": "live",
+  "coverage": [
+    "positive_crud",
+    "no_response_schema"
+  ],
+  "description": "票务列表：正向 CRUD 读 + 10 个全可选 query 参数 + 响应 content 为 */*（parser 只认 application/json，故无响应 schema）。why 代表性最强的一条：最典型的只读接口，且能同时验证「无 schema 时不得编造字段断言」。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "list"
+    ]
+  },
+  "operation_ids": [
+    "list"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "list",
+      "method": "GET",
+      "path": "/tickets",
+      "param_names": [
+        "categoryId",
+        "endDate",
+        "keyword",
+        "maxPrice",
+        "minPrice",
+        "pageNum",
+        "pageSize",
+        "sortBy",
+        "sortOrder",
+        "startDate"
+      ],
+      "body_required": [],
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "用例级下限 60 是为容纳 prompt 要求的 4xx 探索用例：本 op 声明了 400（has_4xx=True）但未声明 401，positive+401 实测 60 分（undeclared-20 + 规则7-10 + 无字段断言-10）。min_field_assertions_per_case=0 是判据本身：文档无响应 schema 时 prompt 明令只保留 status_code 断言。"
+  }
+}

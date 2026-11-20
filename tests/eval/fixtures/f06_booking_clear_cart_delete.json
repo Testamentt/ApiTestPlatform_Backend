@@ -1,0 +1,43 @@
+{
+  "name": "booking_clear_cart_delete",
+  "mode": "live",
+  "coverage": [
+    "positive_crud",
+    "no_response_schema"
+  ],
+  "description": "清空购物车：DELETE + 无参数 + 无请求体。why CRUD 的 D 单独成 fixture——「无输入」的删除接口最容易被 LLM 画出多余的 body/params，而 params_unknown 是 error 级，会被直接拒。",
+  "document": {
+    "file": "docs/examples/bookingapi-openapi3.json",
+    "operation_ids": [
+      "clearCart"
+    ]
+  },
+  "operation_ids": [
+    "clearCart"
+  ],
+  "expect": {
+    "op_contract": {
+      "operation_id": "clearCart",
+      "method": "DELETE",
+      "path": "/cart",
+      "param_names": [],
+      "body_required": [],
+      "response_codes": [
+        "200",
+        "400",
+        "500"
+      ],
+      "response_schema_declared": false
+    },
+    "min_cases": 2,
+    "max_cases": 10,
+    "must_cover_case_types": [
+      "positive"
+    ],
+    "min_case_trust_score": 60,
+    "min_avg_trust_score": 70,
+    "min_field_assertions_per_case": 0,
+    "max_rejected": 1,
+    "notes": "无任何入参，却仍要求 2-5 条用例：这逼着模型从状态码/幂等/鉴权角度扩展，而不是靠改参数凑数。"
+  }
+}

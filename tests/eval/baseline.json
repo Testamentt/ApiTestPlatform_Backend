@@ -1,0 +1,88 @@
+{
+  "prompt_version": "v1",
+  "prompt_sha256": "20f2d2abcfabbb2bb716275b22dacb72036930f1a36ad7bf25f8738e7273818c",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "generated_at": "2026-11-17T03:48:39Z",
+  "total": {
+    "generated": 8,
+    "rejected": 0,
+    "cases": 42,
+    "llm_calls": 8,
+    "avg_trust_score": 85.12,
+    "avg_assertions_per_case": 1.21,
+    "cost_total": 0.024575,
+    "transient_retries": 0,
+    "case_type_distribution": {
+      "positive": 42
+    }
+  },
+  "known_gaps": [
+    "auth_case_type_no_signal: op_json 不含 security（parse_openapi 不提取鉴权信息，bookingapi 只有文档级 [{Bearer:[]}]），模型无法判断该用 anonymous/invalid_token，实测 case_type 100% positive——三态渲染的用例类型覆盖当前只能记录分布，不能作为通过判据"
+  ],
+  "fixtures": {
+    "booking_list_tickets": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 5,
+      "avg_trust_score": 82.0,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "booking_create_order": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 6,
+      "avg_trust_score": 81.67,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "booking_login_token_source": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 5,
+      "avg_trust_score": 84.0,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "booking_upload_binary_body": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 5,
+      "avg_trust_score": 82.0,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "booking_cancel_order_path_param": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 6,
+      "avg_trust_score": 80.0,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "booking_clear_cart_delete": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 2,
+      "avg_trust_score": 80.0,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "booking_update_profile_optional_body": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 5,
+      "avg_trust_score": 86.0,
+      "avg_assertions_per_case": 1.0,
+      "transient_retries": 0
+    },
+    "synthetic_enum_body": {
+      "generated": 1,
+      "rejected": 0,
+      "cases": 8,
+      "avg_trust_score": 96.88,
+      "avg_assertions_per_case": 2.12,
+      "transient_retries": 0
+    }
+  }
+}
