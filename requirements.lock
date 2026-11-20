@@ -1,0 +1,95 @@
+# Dependency lock: a snapshot of the installed environment, not a resolved tree.
+#
+# Why a snapshot: this repo has neither `uv` nor `pip-compile` (the two tools that turn
+# pyproject into a hash-pinned tree), so this file is produced by `pip freeze`. Its meaning is
+# "this exact tree was measured green locally" (519 passed / 4 deselected on CPython 3.12.6),
+# not "pip thinks these versions should be installed".
+#
+# Why pin instead of `pip install -e ".[dev]"`: the latter re-resolves the version ranges in
+# pyproject on every run, so the same commit can build against different dependency versions on
+# different days. Pinning is what makes a green gate reproducible.
+#
+# Why these comments are ASCII only: pip decodes requirements files with the *locale* encoding.
+# On a cp936 (Simplified Chinese) Windows console, any non-ASCII byte here makes
+# `pip install -r requirements.lock` abort with UnicodeDecodeError before installing anything.
+# The rationale that would normally be written in Chinese lives in `scripts/check_lock.py`
+# instead, which is a .py file and is read as UTF-8 by definition.
+#
+# Maintenance: after upgrading dependencies, rerun
+#   .venv\Scripts\python.exe -m pip freeze
+# and fold the result back in here (keeping this header), then run
+#   python scripts/check_lock.py
+# to confirm the pins still satisfy the ranges declared in pyproject.toml.
+#
+# Note: `pip freeze` also emits `-e git+...#egg=testplatform_backend` for this project's own
+# editable install. It is omitted here on purpose: install the project with
+# `pip install -e ".[dev]"` and let this file supply the third-party pins.
+allure-pytest==2.16.2
+allure-python-commons==2.16.2
+amqp==5.3.1
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.14.2
+attrs==26.1.0
+billiard==4.2.4
+celery==5.6.3
+celery-types==0.26.0
+certifi==2026.7.22
+click==8.4.2
+click-didyoumean==0.3.1
+click-plugins==1.1.1.2
+click-repl==0.3.0
+colorama==0.4.6
+coverage==7.15.4
+distro==1.9.0
+fastapi==0.141.1
+greenlet==3.5.4
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.8.0
+httpx==0.28.1
+idna==3.18
+iniconfig==2.3.0
+jiter==0.16.0
+kombu==5.6.2
+openai==2.53.0
+packaging==26.3
+pluggy==1.6.0
+prompt_toolkit==3.0.53
+pydantic==2.13.4
+pydantic-settings==2.14.2
+pydantic_core==2.46.4
+Pygments==2.20.0
+PyJWT==2.15.1
+pytest==8.4.2
+pytest-cov==6.3.0
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.2
+PyYAML==6.0.3
+redis==6.4.0
+ruff==0.16.10
+six==1.17.0
+sniffio==1.3.1
+SQLAlchemy==2.0.51
+starlette==1.4.1
+tqdm==4.70.0
+typing-inspection==0.4.2
+typing_extensions==4.16.0
+tzdata==2026.3
+tzlocal==5.4.4
+uvicorn==0.52.1
+vine==5.1.0
+watchfiles==1.2.0
+wcwidth==0.8.2
+websockets==17.0.1
+zstandard==0.25.0
+
+# ---- postgres extra ----
+# The local environment is SQLite, so psycopg is never installed into .venv and a plain
+# `pip freeze` cannot see it. The lock still has to cover the dev/extras closure, otherwise a
+# PostgreSQL switch has no installable environment. These two lines come from pip's real
+# resolution of pyproject (`pip install --dry-run --report`, markers evaluated for CPython 3.12),
+# not from a guessed version. psycopg's own dependencies (typing-extensions, tzdata) are already
+# pinned above, so this extra's closure is complete.
+psycopg==3.3.9
+psycopg-binary==3.3.9

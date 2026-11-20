@@ -50,6 +50,31 @@ jobs:
         # 在提交时拦下；本仓库的脚本与文档是重灾区，必须由门禁而不是自觉来保证。
         # 规则见 RULES.md 的「项目编码格式」一节。
         run: python scripts/encoding_check.py
+      - name: 依赖锁漂移门禁
+        # why：锁文件的价值是「同一份代码在任何日期装出同一套依赖」。改了 pyproject 却忘了重生成
+        # 锁文件时，CI 按锁装出的环境与声明的区间不一致——症状是「pin 里明明有这个包，CI 里却
+        # import 不到」，排查方向会被锁文件本身带偏。脚本只比对两边是否同一套事实，不判版本合理。
+        run: python scripts/check_lock.py
+      - name: 数据库迁移预演（防模型加列但迁移脚本未覆盖）
+        # why：`create_all` 只建不存在的表，模型一加列旧库就漂移（`GET /cases` 直接 500），
+        # 而这类漂移只有真正跑一遍迁移脚本才暴露。CI 的工作区没有 data/（已 gitignore），
+        # migrate_db.py 遇到不存在的库会以退出码 1 结束，故先用当前模型建一个库再预演：
+        # 这样验的是「迁移脚本能对着真实模型集跑通」，不是「空库时报错是否友好」。
+        run: |
+          mkdir -p data
+          python -c "from app.core.database import Base, get_engine; import app.models; Base.metadata.create_all(get_engine())"
+          python scripts/migrate_db.py --dry-run
+      - name: 确认 eval 用例收集非空（防评估集空转）
+        # why：评估集需要真实 LLM，无 key 时全 skip；若收集为空，grep 必空、这一步等于没写。
+        # 与 test-slow job 里 slow 用例的收集守卫同思路——空跑绿灯是门禁最常见的失效形态。
+        # why 先判目录：本步骤先于测试用目录合入即可存在，目录未建时应显式跳过而不是判红，
+        # 否则「新门禁」会先于「被门禁的对象」上线，把一个尚未发生的缺失变成阻塞所有 PR 的红灯。
+        run: |
+          if [ -d tests/eval ]; then
+            pytest -o addopts= -q -m eval --collect-only | grep -q "::"
+          else
+            echo "tests/eval 尚未合入，跳过（该目录落地后本步骤自动生效）"
+          fi
       - name: 快速测试 + 全项目覆盖率（产出 JUnit / coverage / Allure 标准报告）
         # why：此前 CI 只有控制台文本，失败时只能翻日志找用例，PR/Checks 与 Jenkins 都无从发布结果；
         # junitxml + coverage xml + allure-results 是流水线消费的标准交换格式——报告要同时是「页面」和「制品」。
@@ -107,9 +132,12 @@ jobs:
         # why -o addopts= + 恰好一个 -q：无 -q 时 collect-only 输出树形格式（无 "::"）；
         # -qq（addopts 与步骤各带 -q 叠加）则降级为纯计数摘要——两种输出 grep 都必空，
         # 只有「清空 addopts + 单个 -q」输出完整用例 id（pytest 8.4 实测）
-        run: pytest -o addopts= -q -m slow --collect-only | grep -q "::"
+        # why `not eval`：eval 是需真实 LLM 的评估集，默认不随 push 门禁跑；它其中 9 条
+        # 同时带 slow 标记，若此处只写 `-m slow` 会把它们一起收进来——本 job 无 key 时
+        # 它们静默 skip（看着绿但没测），配上 key 则会真调 LLM 烧额度。两个集合必须分开。
+        run: pytest -o addopts= -q -m "slow and not eval" --collect-only | grep -q "::"
       - name: e2e 冒烟（mock 隔离，无需 Redis/LLM）
-        run: pytest -m slow
+        run: pytest -m "slow and not eval"
 
   docker-build:
     name: Docker 镜像构建验证

@@ -86,13 +86,17 @@ ignore = ["B008", "E501"]  # B008: FastAPI Depends() 默认参数误报；E501: 
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --tb=short -m 'not slow'"
+# why：默认门禁只跑「确定性」用例。slow 要起子进程/真链路，eval 要真 LLM——两者都不可测出稳定
+# 结论（网络、配额、模型版本都会让同一份代码时绿时红），放进默认门禁只会让人学会忽略红灯。
+# 它们各自的专属入口：pytest -m slow / pytest -m eval，CI 里是独立 job。
+addopts = "-q --tb=short -m 'not slow and not eval'"
 markers = [
     "unit: 纯逻辑单元测试",
     "api: FastAPI 接口测试",
     "tasks: Celery 任务测试（eager）",
     "integration: 端到端真实链路（慢）",
     "slow: 端到端/集成冒烟（不随默认 CI，用 -m slow 单独跑）",
+    "eval: AI 生成质量评估集（需真实 LLM，不进默认门禁）",
 ]
 
 [tool.coverage.report]
