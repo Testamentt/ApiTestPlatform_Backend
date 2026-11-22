@@ -13,7 +13,7 @@
 - 分布式全局限流与配额分级：目前只有单机固定窗口限流（`security.rate_limit_per_minute` 默认 0 = 关闭；Redis 不可用降级放行），见 configuration.md §2.8。
 
 **影响分析已落地**（parse/impact，纯规则 Diff+SQL 秒回）——见 [impact-analysis.md](impact-analysis.md)。
-**AI 生成已落地**（generate/fix-hints，LLM 异步 + 三层防幻觉护栏）——见 [ai-generation.md](ai-generation.md)。
+**AI 生成已落地**（generate/fix-hints，LLM 异步 + 四层防幻觉护栏）——见 [ai-generation.md](ai-generation.md)。
 
 各阶段交付物见 [roadmap.md](roadmap.md)。
 
@@ -53,7 +53,7 @@
 │      解析 JUnit XML → result_summary（含 executor/build_url）   │
 │      → HTML 报告（report_link 指向带鉴权的报告端点）             │
 │   generate_cases: parse → 逐 op LLM → draft 落库 → 审计        │
-│      （llm_client 唯一封装，短事务分界，三层防幻觉护栏）         │
+│      （llm_client 唯一封装，短事务分界，四层防幻觉护栏）         │
 │   scan_stale_tasks: Beat 周期回收（超时 running / pending 孤儿）│
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -158,7 +158,7 @@ flowchart TD
 | run_id Lookup-Create | sha256 + UNIQUE；SUCCESS 复用、FAILED 重置重试、其余返回现状，防重复执行、防重复调用 LLM；并发撞约束查回赢家 |
 | `operation_id` NOT NULL | 影响分析血缘 + AI 生成服务端注入 |
 | breaking 判定 | 六类联合判定：required 收紧、type 变化、枚举删减、字段删除、响应状态码删减/替换、契约缺失安全默认；仅放宽类不圈定（见 [impact-analysis.md](impact-analysis.md) §2） |
-| 三层防幻觉护栏 | extra="forbid" 严格校验 + draft 恒为人工 confirm + operation_id 服务端注入（见 [ai-generation.md](ai-generation.md) §6） |
+| 四层防幻觉护栏 | 形状层（`extra="forbid"` 严格校验）+ 语义层（operation 契约反查，拦「结构合法但打错接口」）+ 状态层（`draft` 恒为人工 confirm）+ 血缘层（`operation_id` 服务端注入，不信任 LLM 输出）（见 [ai-generation.md](ai-generation.md) §6） |
 | LLM 唯一封装 | llm_client 收敛超时/重试/长度预检/成本，测试可注入 Fake |
 | 双界面 | Swagger UI（`/docs`）+ Vue 3 四页（frontend/，dev 走 Vite 代理 `/api`、`/docs`） |
 
@@ -208,6 +208,6 @@ backend/
 - [database.md](database.md) — 数据模型（6 表字段级 + 状态机）
 - [api.md](api.md) — REST API 设计（端点总表 + 错误码表）
 - [execution-engine.md](execution-engine.md) — Celery 任务、执行器抽象（local / Jenkins）、超时与回收
-- [ai-generation.md](ai-generation.md) — AI 用例生成（Prompt 管理 + llm_client + 三层护栏 + 审计）
+- [ai-generation.md](ai-generation.md) — AI 用例生成（Prompt 管理 + llm_client + 四层护栏 + 审计）
 - [impact-analysis.md](impact-analysis.md) — 影响分析算法（含 fix-hints）
 - [configuration.md](configuration.md) — 配置管理（含 `jenkins.*`）｜ [roadmap.md](roadmap.md) — 迭代路线

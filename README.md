@@ -55,7 +55,7 @@
 
 - 自研文档解析器：不依赖第三方 SDK，带容错与递归深度限制。文档超过上限（约 2 MB）直接拒绝解析；实测票多星 bookingAPI 的 OpenAPI 文档（80 paths / 96 operations）入库 0 warning。
 - 结构化提示词：正向 / 逆向 / 边界值三类用例模板，prompt 层强约束每条用例至少 1 条断言；边界规则外置 `prompts/v1/boundary_rules.md`，调整规则不改代码。
-- 三层防幻觉护栏：LLM 输出先过 Pydantic Schema 严格校验，状态恒为 `draft`，不允许自动激活；`operation_id` 由服务端注入，`trust_score` 记录血缘可信度。
+- 四层防幻觉护栏（形状 / 语义 / 状态 / 血缘）：LLM 输出先过 Pydantic Schema 严格校验，再用 operation 契约反查「这条用例是否真的属于这个接口」，状态恒为 `draft` 不允许自动激活，`operation_id` 由服务端注入。
 - 成本审计封装：`llm_client` 是唯一封装，连接 / 读超时 5 s / 60 s，瞬时异常重试上限 3 次（指数退避），输入长度预检 5 万字符；每次生成落 token 与成本审计记录。
 
 LLM 服务不可用或响应超时，任务落 FAILED 并保留进度快照；同输入可重试，不阻塞其他链路。生成任务的总时长预算由 `llm.task_timeout_seconds` 控制（默认 600 s），由任务内自检：`--pool=solo` 下 Celery 的 soft/hard time_limit 会被静默关闭。
@@ -146,7 +146,7 @@ stateDiagram-v2
 | Web 服务层 | Python 3.12、FastAPI、SQLAlchemy 2.0、Pydantic Settings | REST API、六表数据访问与类型安全配置 |
 | 数据存储 | SQLite（WAL + busy_timeout + foreign_keys）、Redis | 业务数据单一事实源；Celery Broker 与状态缓存 |
 | 异步执行层 | Celery 5、subprocess + pytest、执行器抽象（local / jenkins） | 任务解耦、进程隔离执行、超时强杀、报告回读 |
-| AI 能力层 | DeepSeek API（OpenAI 兼容）、自研 OpenAPI 3.0 解析器、结构化 Prompt | 用例智能生成、三层防幻觉护栏与成本审计 |
+| AI 能力层 | DeepSeek API（OpenAI 兼容）、自研 OpenAPI 3.0 解析器、结构化 Prompt | 用例智能生成、四层防幻觉护栏与成本审计 |
 | 质量与交付 | pytest、ruff、JUnit / coverage / Allure 报告、GitHub Actions、Jenkins、Docker Compose | 测试门禁、静态检查、双通道 CI、报告发布与归档、容器化 |
 | 配套前端 | Vue 3、Element Plus、Pinia、Vite、Vitest | 四页管理界面与 73 个单测（独立仓库，见文首链接） |
 

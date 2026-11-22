@@ -120,7 +120,7 @@ trust_score（血缘可信度，联动点）：手工=100；AI 用例**逐条计
 ## 9. 验收指标
 
 - 单接口用例编写 10~15min → 2~3min（耗时降低约 80%）；生成结果默认 draft，人工确认后才可执行。
-- 可复现的验证点：三层护栏各自可被单测触发（校验失败 / 非 draft 状态 / operation_id 注入）；校验失败与 LLM 异常都落 `generation_logs` 可追溯；`run_id` 幂等，同输入不重复调用 LLM；定向 ids 全未命中即 422，不返回空成功；`trust_score` 可观测并由 confirm 兜底；token 与成本可统计；任务内超时预算不依赖 Celery 池特性（`--pool=solo` 下同样生效）。
+- 可复现的验证点：四层护栏各自可被单测触发（形状校验失败 / 语义契约不符 / 非 draft 状态 / operation_id 注入）；校验失败与 LLM 异常都落 `generation_logs` 可追溯；`run_id` 幂等，同输入不重复调用 LLM；定向 ids 全未命中即 422，不返回空成功；`trust_score` 可观测并由 confirm 兜底；token 与成本可统计；任务内超时预算不依赖 Celery 池特性（`--pool=solo` 下同样生效）。
 
 ## 10. 当前边界与升级路径
 
