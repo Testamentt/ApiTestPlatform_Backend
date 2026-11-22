@@ -2,7 +2,7 @@
 # 文档总览
 
 > 定位：`docs/` 的唯一入口：平台技术文档的地图与阅读路径。
-> 事实源：`docs/*.md`、`scripts/doc_check.py` ｜ 最后核对：2026-11-12
+> 事实源：`docs/*.md`、`scripts/doc_check.py` ｜ 最后核对：2026-11-17
 
 ## 1. 项目与文档
 
@@ -40,7 +40,7 @@
 
 ## 4. 示例数据与过程记录
 
-`docs/examples/jsherp-openapi3.json` 是一份 Swagger/OpenAPI 3 文档，用作 `parse`、`impact/analyze`、`generate` 三个接口 `document` 字段的示例入参。它是数据文件，不是文档：接口契约变化时不需要跟着改它。
+`docs/examples/bookingapi-openapi3.json` 是默认示例：由运行中的票多星 bookingAPI（`http://127.0.0.1:8088/api`）的 `/api/v3/api-docs` 抓取，OpenAPI 3.0.1，80 paths / 96 operations，用作 `parse`、`impact/analyze`、`generate` 三个接口 `document` 字段的示例入参。`docs/examples/jsherp-openapi3.json`（管伊佳ERP 迁移期的 Swagger2→OpenAPI3 产物）作为历史示例保留，不再是默认。它们是数据文件，不是文档：接口契约变化时不需要跟着改它。
 
 `docs/sessions/`、`docs/plans/`、`docs/reviews/` 存放会话沉淀、计划与评审记录，只在本地留存，随代码演进不回改；需要引用时写路径，不写链接。
 

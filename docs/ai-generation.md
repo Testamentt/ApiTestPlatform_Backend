@@ -81,12 +81,12 @@ prompts/v1/user.md        # {operation_json} {boundary_rules} {json_schema} 占�
 
 | 规则 | 分级 | 依据 |
 | :--- | :--- | :--- |
-| method 与接口一致 | error（拒） | `op.method`，338/338 可判 |
-| path 落在契约路径上（`{id}` 允许实例化） | error（拒） | `_PATH_PARAM_RE`，338/338 可判 |
-| params key 已声明 | error（拒） | `op.parameters`，338/338 可判 |
-| body 顶层 key 在 schema 里 | error（拒），**仅当 properties 可枚举** | 真实 ERP 文档仅 6/96 个请求体可枚举，其余是 `additionalProperties` 自由 map → 降 warn |
+| method 与接口一致 | error（拒） | `op.method`，96/96 可判（默认示例 [examples/bookingapi-openapi3.json](examples/bookingapi-openapi3.json) 实测） |
+| path 落在契约路径上（`{id}` 允许实例化） | error（拒） | `_PATH_PARAM_RE`，96/96 可判 |
+| params key 已声明 | error（拒） | `op.parameters`：61/96 个 op 声明了 query/path 参数，其余无参数可校验（放行） |
+| body 顶层 key 在 schema 里 | error（拒），**仅当 properties 可枚举** | 41/96 个 op 声明请求体，其中 40 个 `properties` 可枚举；1 个 `$ref` 解析后仍不可枚举 → 降 warn |
 | expected_status 在声明码里 | warn（降分） | 文档未声明任何 4xx 时不扣分（4xx 用例是 prompt 要求产出的） |
-| 断言字段在响应 schema 里 | warn（降分），**opaque 节点下放行** | 真实文档 106 个 op 的 `200.data` 是裸 `object`，内部字段不可判 |
+| 断言字段在响应 schema 里 | warn（降分），**opaque 节点下放行** | bookingAPI 的响应 content 类型是 `*/*`（Spring 导出），parser 只认 `application/json` → 96/96 个 op 的响应 schema 不可判，断言字段校验一律放行；历史 jshERP 文档则是 106 个 op 的 `200.data` 为裸 `object` |
 
 `error` 级违规进 `result_summary.rejected_detail[].violations`（含 `rule`/`level`/`detail`），前端展示明细；`warn` 级只降分并写 `quality_flags`。
 
@@ -126,7 +126,7 @@ trust_score（血缘可信度，联动点）：手工=100；AI 用例**逐条计
 
 | 能力 | 当前边界 | 升级触发条件 |
 | :--- | :--- | :--- |
-| 采纳率埋点 | 只记生成数、校验拒绝数与拒绝原因（`result_summary` + `generation_logs`），不统计 draft 被 confirm 的比例 | 需要评估 prompt 效果或做版本对比时，在 confirm 路径补埋点 |
+| 采纳率埋点 | 已落地：`test_cases` 增 `generated_task_id` / `generated_fingerprint` / `confirmed_at` 三列——生成时写入任务溯源与**落库后内容**的指纹，confirm 时写 UTC naive 确认时刻；`scripts/gen_stats.py` 输出 `draft_total` / `adopted` / `adoption_rate` / `edit_rate` / `avg_trust_score` / `reject_top`，无样本的比例输出 N/A 而非 0%（「没有 AI 用例」与「一条都没采纳」是两件事）。指纹由 `case_fingerprint()` 单一实现供给生成与统计两侧：两份算法漂移会让 `edit_rate` 恒为 100%，且不报错、不红测试 | 需要判断「被人采纳的用例是否真的可用」时，把 AI 用例首次执行通过率并入统计口径（当前采纳率只反映人工 confirm 行为，不反映执行结果） |
 | 多模型 fallback | 单端点单模型；调用失败记 `rejected` 后继续下一个 operation | 单一端点不可用会造成整批生成失败时引入链式 fallback，届时需先定义「不同模型结果如何取舍」 |
 | 客户端配额 | 只有单机固定窗口限流（`security.rate_limit_per_minute`，按令牌/IP），无按租户的令牌桶与配额分级 | 多租户或公网暴露后按租户拆分配额 |
 | 批量并发 | 逐 operation 串行（`--pool=solo` 单写者） | 换 prefork / 多 Worker 且数据库支持并发写之后再分组并发 |

@@ -2,7 +2,7 @@
 # 待办清单（TODO.md）
 
 > 定位：按里程碑分组的完成项台账（过程记录）；方向见 [roadmap.md](roadmap.md)，实现细节见各专题文档。
-> 事实源：各专题文档 + 本文件 ｜ 最后核对：2026-11-12
+> 事实源：各专题文档 + 本文件 ｜ 最后核对：2026-11-17
 
 计数口径：各历史条目里的用例数为当时数值；当前门禁数值一律以 CI 为准（后端 pytest + slow e2e、前端 vitest、ruff、覆盖率），不要引用历史条目里的数字。
 
@@ -76,9 +76,9 @@
 - [x] Python 版本统一 3.12+（与 pyproject 对齐）；api/tasks/integration marker 声明即用（conftest 自动归类）
 - [x] request_id 全链路追踪中间件：X-Request-ID 生成/透传/响应头回写 + ContextVar + 日志 Filter + Celery 任务与 LLM 日志透传
 
-## 2026-09-01 · 被测系统迁移：管伊佳ERP（已完成）
+## 2026-09-01 · 被测系统迁移：管伊佳ERP（已完成；历史记录，2026-11-17 起由票多星取代）
 
-> 演示形态二选一：离线 mock（兜底）/ 管伊佳ERP（真实业务系统）。
+> 演示形态（迁移前）：离线 mock（兜底）/ 管伊佳ERP（真实业务系统）。
 
 - [x] Swagger2→OpenAPI3 转换脚本 `scripts/convert_swagger2.py` + 产物 `docs/examples/jsherp-openapi3.json`（320 paths/338 ops，parse 0 warning）+ 解析片段单测
 - [x] 执行层鉴权适配：`execution.auth_*` 配置（登录路径/体模板/密码编码 md5/token 头与提取路径）+ workspace 登录 conftest（session 级一次登录，凭证仅 env 引用）+ 用例模板 token 头注入；单测含密钥不落盘断言
@@ -87,7 +87,7 @@
 
 ## 2026-08-31 · 演示稳定性 + 容器内实测 + prompt 断言（已完成）
 
-- [x] 本地 mock 目标服务 `scripts/mock_target.py`（httpbin 兼容子集）；.env.example/compose 默认本地 mock，`docker compose up` 全离线；执行冒烟 2/2 passed + HTML 报告（3.4s）
+- [x] 本地 mock 目标服务 `scripts/mock_target.py`（httpbin 兼容子集）；.env.example/compose 默认本地 mock，`docker compose up` 全离线；执行冒烟 2/2 passed + HTML 报告（3.4s）（历史：该 mock 已于 2026-11-17 改为票多星兼容形态）
 - [x] 容器内实测搬进 CI：docker-build job 构建后 `docker run` 挂载 `scripts/verify_container.py` 容器内验证白名单（真实路径/python3.12 前缀/真实执行/越权拒绝四断言）
 - [x] prompt v1 断言强约束：每条用例至少 1 条 assertions（system.md 规则 4 + 输出契约/白名单更新 + test_prompts 断言）；真实 LLM 冒烟复核 9/9 `assertions=1`
 - [x] CI lint 门禁修复：ruff format 全仓 + PEP695 + 版本落锁（commit ff05fd3）
@@ -216,16 +216,18 @@
 
 - [x] 第一批：格式底噪修复 → 语义校验（`generation_validators.py`）→ 逐条 `trust_score` + `quality_flags` → 删除 `ai_confidence` → 前端展示扣分原因 → 去重与 `max_length`
 - [x] confirm 侧语义校验：`_extract_contract` 补 `method`/`path`/`response_schemas`，`contract_from_snapshot` 适配器，`_revalidate_for_active` 跑 `validate_case`（error 级拒绝激活，无快照/旧快照/未知 op 降级放行）
-- [ ] 第二批：交叉一致性检查 + `unfalsifiable` 标记
-- [ ] 后续：P3 生成质量评测脚本
+- [x] 第二批：~~交叉一致性检查 + `unfalsifiable` 标记~~ → **改为根治**：`case_type`（见下节「不可证伪用例」），比「标记不可证伪」更进一步——用例现在能真正表达前置条件
+- [x] 后续：P3 生成质量评测脚本 → 落地为 `tests/eval/`（14 个 fixture + 29 条用例 + 基线回归）
 
-### 不可证伪用例（立项，待评估）
+### 不可证伪用例（已根治，2026-11-17）
 
-生成的「鉴权异常 / 资源不存在」类用例在执行层拿不到预期的 4xx：`test_cases` 没有 `headers` 列，`render_test_file` 对每条用例注入同一个有效 token，导致 401/403/404 用例与 200 用例渲染出逐字节相同的请求（实测 `smoke_jsherp.db` 的 `getAccountUsingGET` 四条用例渲染结果完全一致）。这类用例结构上不可证伪，执行必然失败或恒真。
+~~生成的「鉴权异常 / 资源不存在」类用例在执行层拿不到预期的 4xx：`test_cases` 没有 `headers` 列，`render_test_file` 对每条用例注入同一个有效 token，导致 401/403/404 用例与 200 用例渲染出逐字节相同的请求（历史库 `smoke_jsherp.db` 的 `getAccountUsingGET` 四条用例渲染结果完全一致）。这类用例结构上不可证伪，执行必然失败或恒真。~~
 
-- 触发条件：需要在真实系统上验证鉴权与资源不存在分支时。
-- 现状处置：判 `warn` + `unfalsifiable` 标记（第二批），并改 prompt 禁止生成无法表达前置条件的此类用例。
-- 彻底修复：`test_cases` 增 `headers` 列 + `case_type` 枚举，让用例能承载「无 token / 错 token / 不存在的 id」；涉及模型、渲染层、执行层与 prompt，约 1 天。
+**处置结果**：`test_cases` 增 `case_type` 枚举（positive / anonymous / invalid_token / missing_resource）与 `headers` 列（只放行一个鉴权头 + 占位符值），渲染层按 `case_type` 四态分派请求头与函数签名，语义校验补规则「`anonymous`/`invalid_token` 期望 2xx 判 error、`positive` 期望 401/403 判 warn」。
+
+- 判据：同一用例三种 `case_type` 渲染出的请求**不再同字节**（`test_same_case_three_types_render_different_bytes` 钉住该回归）。
+- 残留边界（诚实口径）：「错误 scope / 过期 token」这类更细的前置条件仍不表达——`headers` 只放行占位符值，不承载真实凭据；要支持需先定义占位符的解析规则。
+- 未做但已明确记为缺口的：`op_json` 不含 `security`（parser 不提取鉴权信息），模型无从判断该用 `anonymous`/`invalid_token`，实测生成结果 `case_type` 100% 为 `positive`。三态渲染能力已具备，但覆盖率不能作为判据——已记为 `tests/eval/baseline.json` 的 `known_gaps`，并用 `case_type_distribution` 做分布探针。
 
 ## 2026-11-12 · 编号体系废除（Phase 编号全量清退 + D6 门禁）（已完成）
 
@@ -234,6 +236,29 @@
 | **全量清退 `Phase 1`–`Phase 4` 交付阶段编号**：20 个文件（`README.md`、`docs/` 八篇、`app/` 六个模块、`tests/` 三处、脚本一处），把编号换成能力名——执行闭环 / 影响分析 / AI 生成 / 生产化与前端；`MVP` 作为阶段代称的 8 处代码注释同步改写（改为「零前端部署」「当前用 create_all」等事实表述）。`tests/unit/test_config.py::test_phase4_defaults` 改名 `test_frontend_defaults` | 不做机械全局替换：直接删 `Phase N` 会产生「影响分析链路（影响分析，纯规则）」这类叠词与「复用执行闭环 执行引擎」的空格残留，因此分三档处理——括号独立引用整块删、`Phase N + 名词` 保留名词、其余换能力名，再单独跑一轮修叠词。理由：编号本身不承载信息，它唯一的用途是「让人知道指的是哪段工作」；那段工作已经有名字（影响分析/AI 生成），编号就是纯冗余 | `grep -rn "Phase [0-9]"` 在 docs、`app/`、`tests/`、脚本、两份 README 全部 0 命中；`doc_check.py` 3/3、`doc_hygiene.py` 6/6 均 exit 0；AST 对比确认 11 个源码文件仅注释变化（剥离 docstring 后与 HEAD 完全一致） |
 | **新增 D6 门禁**（`scripts/doc_hygiene.py`）：拦截已废除的交付阶段编号，同时扫描文档正文与 `app/`、`tests/`、`scripts/` 注释；`MVP` 仅在其作为阶段代称时命中（`MVP 例外` 这类既有契约名放行） | 单列一条而不并进 D1：Phase 是被「清完又长回来」最多的编号族，且替换目标明确（能力名），适合机器直接拦；并入 D1 会让 D1 的批次编号正则越写越复杂 | D6 首跑抓到 8 处代码注释里的 `MVP`，逐条改写后清零；自证用例证明 `Phase 2 已实现…`、`MVP 零前端` 会被抓，`MVP 例外持续生效` 放行 |
 | **规则写入内部规范 §21「编号体系」**：保留白名单只留三类（外部标准编号如 HTTP 状态码 / 机器可读标识如错误码与配置键 / 稳定文档锚点如章节号与门禁代号），其余一律废除；给出「删掉编号读者还知道说的是哪段工作吗」的判定小抄与三种描述式句式 | 一劳永逸的关键不是「再清一次」，而是**取消编号的表达资格**：只要允许用编号指代工作，新编号就会继续产生。保留的三类都有外部依赖（外部标准、代码字面量、脚本/链接引用），删了会破坏可引用性；其余全是内部记账，删了只损失「谁在什么时候做的」这类对外无意义的痕迹 | 规则与门禁分离：§21 解释为什么与怎么改，D6 只判可机械判定的部分 |
+
+## 2026-11-17 · 被测系统迁移：票多星（已完成）
+
+> 范围：被测系统口径由管伊佳ERP(jshERP) / httpbin mock 切换为票多星票务平台 bookingAPI（本地 `http://127.0.0.1:8088/api`）。2026-09-01 与 2026-08-31 两条是迁移前的历史记录，保留原样。
+
+- [x] config / .env / settings 切换：`execution.base_url=http://127.0.0.1:8088/api`、`auth_enabled=true`、`auth_login_path=/admin/login`、`auth_login_body={username,password}`、`auth_token_header=Authorization`、`auth_token_field=data.token`、`auth_username_env/auth_password_env=BOOKING_TEST_USERNAME/BOOKING_TEST_PASSWORD`；`app/core/config.py`、`config/settings.example.yaml`、`.env.example` 三处同步
+- [x] Bearer 前缀支持：新增 `execution.auth_token_prefix`（token 值注入前的固定前缀，默认 `Bearer `），票多星即用默认值；旧式自定义头把前缀置空串即可回到裸 token 形态，不改表结构
+- [x] mock 兼容化：`scripts/mock_target.py` 改为票多星兼容 mock（同一批端点形状 + `{code, message, data}` 封套）；本地 `http://127.0.0.1:9999/api`，compose 内 `http://mock:9999/api`
+- [x] `data/platform.db` 用例迁移：存量用例 operation_id / path 由 jshERP 口径改为 booking 语义，执行链路重跑通过
+- [x] OpenAPI 示例入库：`docs/examples/bookingapi-openapi3.json`（OpenAPI 3.0.1，80 paths / 96 operations，parse 0 warning）；`jsherp-openapi3.json` 保留为历史示例
+- [x] 执行冒烟：后端全量 pytest 通过 + 真实 bookingAPI 执行冒烟通过（登录 → token → 真实请求 → 执行结果 → HTML 报告）
+
+## 2026-11-17 · 用例前置条件与生成度量（已完成）
+
+> 范围：用例能表达「无 token / 错 token / 不存在的 id」三种前置条件；AI 生成补齐采纳率度量与部分失败标记；工程侧补依赖锁、迁移预演与评估集收集守卫。后端全量 `pytest -q` 全绿（用例数随并行改动持续增长，按本文件计数口径以最新 CI 为准）；覆盖率未重跑，不引用旧值。
+
+- [x] `test_cases` 增 `case_type`（positive / anonymous / invalid_token / missing_resource）与 `headers` 两列，`CaseCreate` / `CaseUpdate` / `CaseRead` / `GeneratedCase` 同步；`headers` 只放行一个鉴权头且值必须是占位符——用例会 repr 进执行产物，真实凭据不得经此落盘
+- [x] 渲染层按 `case_type` 分支：无鉴权头 / 错 token / 正常 token 三种请求形状；缺资源类只改 path 不请求头；历史对象按 positive 兼容，存量行为不变
+- [x] 语义校验新增鉴权自洽规则：鉴权类用例期望成功即 error 级拒绝；正向用例期望 401/403 记 warn 并实际扣分（缺少扣分实现时规则只被记录、分数无差别，等于噪音）
+- [x] 采纳率埋点：`test_cases` 增 `generated_task_id` / `generated_fingerprint` / `confirmed_at`；指纹由 `case_fingerprint()` 单一实现供给生成与统计两侧（两份算法漂移会让 `edit_rate` 恒为 100%，且不报错、不红测试）；`scripts/gen_stats.py` 输出 `draft_total` / `adopted` / `adoption_rate` / `edit_rate` / `avg_trust_score` / `reject_top`，无样本的比例输出 N/A 而非 0%
+- [x] 生成任务 `result_summary` 增 `failed_operations` / `partial`：有接口被拒即标 partial（全失败同样算——那是最不该被当成成功的结局），与 `timed_out` 各管一类「不完整」，互不冒充
+- [x] 依赖锁 `requirements.lock`（完整闭包含 dev/extras）+ `scripts/check_lock.py`：校验声明覆盖、版本区间、精确固定、重复条目、纯 ASCII（pip 按区域设置解码，非 ASCII 注释会让 `pip install -r` 直接崩溃，而报错完全指不到编码上）
+- [x] CI 补三步：依赖锁漂移、数据库迁移预演（先按当前模型建库再 `--dry-run`——无库时脚本按设计以退出码 1 结束）、评估集用例收集非空守卫；`pytest` 默认门禁改为 `-m 'not slow and not eval'`，需要真实 LLM 的用例不再混进确定性门禁
 
 ## 待提交 / 待跟进
 

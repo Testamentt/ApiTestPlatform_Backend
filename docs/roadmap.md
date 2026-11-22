@@ -2,7 +2,7 @@
 # 路线图（roadmap.md）
 
 > 定位：项目往哪走——原则、当前状态、里程碑与下一步（活文档，随迭代更新）。
-> 事实源：本文件（方向）+ `docs/TODO.md`（完成项台账）+ 各专题文档（实现细节） ｜ 最后核对：2026-11-12
+> 事实源：本文件（方向）+ `docs/TODO.md`（完成项台账）+ 各专题文档（实现细节） ｜ 最后核对：2026-11-17
 
 ## 1. 项目原则
 
@@ -24,6 +24,8 @@
 
 容器内可执行路径的验证（此前唯一的未闭环项）已于 2026-08-31 在 CI 中实测闭环；默认门禁没有遗留阻塞，唯一的外部依赖项是 Jenkins 侧的跨机器复现，取决于工具链配置（见 §5）。
 
+2026-11-17 完成「用例前置条件与生成度量」批次：用例表新增 `case_type` / `headers` / `generated_task_id` / `generated_fingerprint` / `confirmed_at` 五列，执行层按 `case_type` 四态渲染请求头（此前「期望 401」与「期望 200」渲染出逐字节相同的请求，鉴权异常与资源不存在类用例结构上不可证伪）；补语义校验规则「前置条件与期望自相矛盾」；采纳率埋点与 `scripts/gen_stats.py`；`tests/eval/` 质量评估集（14 个 fixture、29 条用例、基线绑 prompt 内容哈希）；后端依赖锁 `requirements.lock` + `scripts/check_lock.py` 五项门禁；生成任务结果增 `partial` / `failed_operations`。过程中实测并修复 7 个缺陷（prompt 丢失全部请求体字段名、根数组响应被系统性降分、warn 级违规不扣分等），逐项见 [TODO.md](TODO.md)。
+
 ## 3. 交付里程碑总览
 
 | 阶段 | 状态 | 交付要点 | 验收一句话 |
@@ -36,6 +38,7 @@
 | 2026-08-12 · 全量代码审查 | 完成 | 命令白名单前缀匹配 / 报告转义 / 僵尸扫描覆盖生成任务 / 失败任务可重试 / 执行超时生效 | 审查项逐条修复 + 门禁全绿 |
 | 2026-10-08 · 全量审查与加固 | 完成 | 并发 500 / 假成功 / Worker 日志断环 / 报告鉴权 / 用例更新闸 / 排队孤儿回收 + 取消重试 / 任务内超时 | 真机三阶段验收通过（计数以 CI 为准） |
 | 2026-11-11 至 11-12 · 测试报告标准化与 Jenkins 集成 | 完成 | 两仓库 CI 产出并发布 JUnit / coverage / Allure 报告 + 参数化 `Jenkinsfile` + 执行器抽象（local/jenkins）+ Beat 周期回收 + 真实全链路 e2e | 真实 Jenkins build #7/#8 SUCCESS（368 passed / 4 deselected），Allure 页 200，平台冒烟回读 40,182 字节制品 |
+| 2026-11-17 · 用例前置条件与生成度量 | 完成 | `case_type` 四态渲染 + 两列与三列两次迁移 + 生成度量（采纳率/编辑率/`partial`）+ `tests/eval/` 质量评估集 + 依赖锁五项门禁 | `pytest` 559 passed / 33 deselected；`-m eval` 有 key 29 passed、无 key 20 passed / 9 skipped；`check_lock` 5/5、四道门禁全绿 |
 
 ## 4. 演示路径
 
@@ -45,7 +48,7 @@
 2. **精准回归**：Swagger 1.0 建 3 用例 → 传 Swagger 2.0（改 1 个接口入参）→ `POST /impact/analyze` 返回「变更 1、影响 1」→ 一键回归。
 3. **AI 生成**：上传 Swagger → `POST /generate` → 生成 draft（source=ai、trust_score=80/60）→ confirm → active；`POST /impact/{id}/fix-hints` 演示 breaking 修复建议。
 
-被测系统有两种形态（`execution.base_url` 切换，默认值见 [configuration.md](configuration.md) §2.5）：离线 mock（`scripts/mock_target.py`，不依赖外网）与管伊佳ERP（本机 `:9999/jshERP-boot`，真实业务系统；Swagger2 文档经 `scripts/convert_swagger2.py` 转 OpenAPI3 入库 [examples/jsherp-openapi3.json](examples/jsherp-openapi3.json)，执行层自动登录取 `X-Access-Token`，见 [execution-engine.md](execution-engine.md) §8.2）。完整 API 演练见 [api.md](api.md) §5。
+被测系统默认是票多星票务平台 bookingAPI（本地 `http://127.0.0.1:8088/api`，context-path=`/api`，默认值见 [configuration.md](configuration.md) §2.5）：OpenAPI 3 文档由运行中的 `/api/v3/api-docs` 抓取入库 [examples/bookingapi-openapi3.json](examples/bookingapi-openapi3.json)（80 paths / 96 operations），执行层自动登录 `POST /admin/login` 取 `data.token`、以 `Authorization: Bearer <token>` 注入请求头（见 [execution-engine.md](execution-engine.md) §8.2）。离线兜底为票多星兼容 mock（`scripts/mock_target.py`，`http://127.0.0.1:9999/api`，不依赖真实后端）。完整 API 演练见 [api.md](api.md) §5。
 
 ## 5. 待解决问题与下一步
 
@@ -87,7 +90,15 @@
 - [x] PENDING 排队孤儿回收（`celery.pending_timeout` + revoke）+ 取消/人工重试端点 + `_mark_running` 条件更新。
 - [x] 生成链路任务内超时预算 + 进度快照；执行任务级 soft/time limit 按 `timeout_seconds` 派生。
 
-**已完成（2026-09-01 · 被测系统迁移：管伊佳ERP）**
+**已完成（2026-11-17 · 被测系统迁移：票多星 bookingAPI）**
+
+- [x] 配置切换：`execution.base_url=http://127.0.0.1:8088/api`、`auth_enabled=true`、登录 `POST /admin/login`（请求体 `{username, password}`）、token 提取 `data.token`、注入头 `Authorization`；`config/settings.example.yaml`、`.env.example`、`.env` 三处同步，凭证走 `BOOKING_TEST_USERNAME/PASSWORD`。
+- [x] Bearer 前缀支持：新增 `execution.auth_token_prefix`（token 值注入前的固定前缀，默认 `Bearer `），票多星直接用默认值；旧式自定义头把前缀置空串即可回到裸 token 形态，不改表结构。
+- [x] mock 兼容化：`scripts/mock_target.py` 改为票多星兼容 mock（同一批端点形状 + `{code, message, data}` 封套），本地 `http://127.0.0.1:9999/api`、compose `http://mock:9999/api`，`docker compose up` 全离线可复现。
+- [x] OpenAPI 示例：`docs/examples/bookingapi-openapi3.json`（OpenAPI 3.0.1，80 paths / 96 operations，parse 0 warning）入库；`jsherp-openapi3.json` 作为历史示例保留。
+- [x] 用例迁移与冒烟：`data/platform.db` 存量用例 operation_id / path 迁移到 booking 语义；后端全量 pytest 通过 + 真实 bookingAPI 执行冒烟通过（登录 → token → 真实请求 → HTML 报告）。
+
+**已完成（2026-09-01 · 被测系统迁移：管伊佳ERP；历史记录，已由票多星接入取代）**
 
 - [x] Swagger2→OpenAPI3 转换：`scripts/convert_swagger2.py`（线上 `/v2/api-docs` 拉取/本地文件兜底；basePath→servers、definitions→components、in:body→requestBody、参数 schema 包裹），产物 320 paths/338 operations、parse 0 warning。见 [examples/jsherp-openapi3.json](examples/jsherp-openapi3.json)。
 - [x] 执行层鉴权适配（不改表结构）：`execution.auth_*` 配置段 + workspace 生成登录 `conftest.py`（session 级登录取 token、凭证仅经 env 引用不入生成文件）+ 用例模板注入 token 请求头；单测覆盖渲染/密钥不落盘/装配。
@@ -95,7 +106,7 @@
 
 **已完成（2026-08-31 · 演示稳定性 + 容器内实测 + prompt 断言强化）**
 
-- [x] 本地 mock 目标服务：`scripts/mock_target.py`（httpbin 兼容子集：回显/`/status/{code}`/`/delay/{n}`/`/bearer`）；`.env.example` 与 compose 默认切本地 mock（`http://mock:9999`），`docker compose up` 全离线可复现。冒烟：2 用例执行 success（passed=2/2）+ HTML 报告，全程 3.4s。见 [execution-engine.md](execution-engine.md) §8.1。
+- [x] 本地 mock 目标服务：`scripts/mock_target.py`（httpbin 兼容子集：回显/`/status/{code}`/`/delay/{n}`/`/bearer`）；`.env.example` 与 compose 默认切本地 mock（`http://mock:9999`），`docker compose up` 全离线可复现。冒烟：2 用例执行 success（passed=2/2）+ HTML 报告，全程 3.4s。见 [execution-engine.md](execution-engine.md) §8.1。（历史：该 mock 已于 2026-11-17 改为票多星兼容形态。）
 - [x] 容器内实测：本机无 Docker → 搬进 CI——`docker-build` job 构建后 `docker run` 挂载 `scripts/verify_container.py` 容器内验证（真实可执行路径过白名单 + `python3.12` 前缀命中 + run_cmd 真实执行 + 白名单外命令真实拒绝）。
 - [x] prompt 断言强约束：真实 LLM 冒烟发现 `assertions=0` → system.md 要求每条用例至少 1 条断言（响应 schema 字段校验，未定义 schema 用 `status_code` 等值）；复核冒烟 9 条用例 `assertions=1` 全命中、0 rejected。
 - [x] 断言引擎（2026-09）：`AssertionItem` 校验（path 白名单/op 白名单）接入创建/更新/AI 生成三入口；执行引擎渲染契约层基线 + 字段层点路径断言逐条求值（非法历史条目注释跳过）；system.md 升级为「契约层 1 条 + 字段层 2-4 条」。

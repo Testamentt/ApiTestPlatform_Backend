@@ -2,7 +2,7 @@
 # 执行引擎设计（execution-engine.md）
 
 > 定位：用例怎么被执行——执行器（local / Jenkins）、Celery 任务、subprocess 封装、超时与僵尸回收、报告产物。
-> 事实源：`app/tasks/`、`app/services/execution_service.py`、`app/services/executors/`、`app/utils/jenkins_client.py`、`app/services/dispatcher.py`、`app/utils/subprocess_util.py`、`app/utils/junit_parser.py`、`app/utils/report_util.py` ｜ 最后核对：2026-11-12
+> 事实源：`app/tasks/`、`app/services/execution_service.py`、`app/services/executors/`、`app/utils/jenkins_client.py`、`app/services/dispatcher.py`、`app/utils/subprocess_util.py`、`app/utils/junit_parser.py`、`app/utils/report_util.py` ｜ 最后核对：2026-11-17
 
 ## 1. Celery 任务清单（执行闭环-3）
 
@@ -53,8 +53,11 @@ broker_connection_retry_on_startup = True
 1. 读 task → active 用例列表（case_ids 快照；draft 不在此列）——短事务，读完 commit
 2. get_executor() 按 execution.executor 取执行器（local|jenkins）；编排层只依赖协议，不关心报告来自本地文件还是 Jenkins 制品
 3. local：清空并重建按 task_id 隔离的 workspace .workspace/tasks/{task_id}/（auth_enabled 时写 conftest），
-   逐用例 case_generator 生成 test_{case_id}.py（结构化字段 repr 插值，无 Jinja2；契约层基线
-   `assert r.status_code == expected_status` 恒渲染 + assertions 逐条渲染：`status_code` 走 `r.status_code`、
+   逐用例 case_generator 生成 test_{case_id}.py（结构化字段 repr 插值，无 Jinja2；**请求头与函数签名按
+   `case_type` 四态分派**——positive 注入有效 token 且签名 (token)、anonymous 不带鉴权头且签名 ()、
+   invalid_token 带非法值且签名 ()、missing_resource 同 positive；签名必须跟着变，否则 anonymous
+   用例会先触发 conftest 的 session 登录，把「测无 token 应 401」变成一次带有效 token 的请求。
+   契约层基线 `assert r.status_code == expected_status` 恒渲染 + assertions 逐条渲染：`status_code` 走 `r.status_code`、
    字段层走 `_dig(payload, '点路径')` 取值，`AssertionItem` path/op 白名单已在校验层拦截注入面，非法历史条目渲染为注释跳过）
 4. 执行器的 on_start 回写 tasks.pid + status=running + started_at —— commit
    （条件更新 pending→running；Jenkins 无本地进程可杀，pid 传 None）
@@ -147,30 +150,37 @@ scan_stale_tasks():
 
 ### 8.1 本地 mock 目标服务（演示稳定性）
 
-- 背景：默认 `base_url` 曾指向 httpbin.org，外网抖动会让演示当场失败（roadmap 的「演示稳定性」待办）。
-- 方案：`scripts/mock_target.py` 提供 httpbin 兼容子集——`/get`、`/post`（PUT/PATCH/DELETE 同形状回显）、
-  `/status/{code}`（任意状态码）、`/delay/{n}`（上限 10s，配合调小 `tasks.timeout_seconds` 演示超时劫持）、
-  `/bearer`（无凭证 401）、`/headers`、`/health`。
-- 本地：`python scripts/mock_target.py`（默认 127.0.0.1:9999）+ `TESTPLATFORM_EXECUTION_BASE_URL=http://127.0.0.1:9999`。
-- Compose：内置 `mock` 服务（复用后端镜像 + 脚本只读挂载），api/worker 默认 `http://mock:9999`，
-  `docker compose up` 即全离线可复现；联真实外网用环境变量覆盖 base_url。
+- 背景：`base_url` 指向真实 bookingAPI 时，执行链路的可复现性额外依赖被测后端与 MySQL/Redis 全部就绪；后端未启动或依赖缺失会让演示当场失败。
+- 方案：`scripts/mock_target.py` 提供票多星兼容 mock——端点与响应字段形状与 bookingAPI 对齐：
+  - 业务端点：`GET /api/actuator/health`（`status=UP`）、`GET /api/tickets`（分页 `list/pageNum/pageSize/total/pages`）、`GET /api/tickets/{id}`、`GET /api/tickets/hot`、`GET /api/categories`（8 个分类）、`GET /api/banners`、`POST /api/admin/login`、`POST /api/user/login`、`POST /api/user/register`、`GET|POST /api/orders`（受保护，缺 `Authorization: Bearer <token>` 返回 401）。
+  - 响应封套：`{code, message, data, timestamp, requestId, success}`，`code=0` 成功（与真实后端同形，字段级断言离线可验）；登录返回 `data.token`（`expiresIn=86400`）。
+  - 演示控制端点（非票多星业务接口）：`/status/{code}`（任意状态码，驱动 `expected_status`）、`/delay/{n}`（上限 10s，配合调小 `tasks.timeout_seconds` 演示超时劫持）、`/health`（就绪探测）。
+- 本地：`python scripts/mock_target.py`（默认 `127.0.0.1:9999`，业务路径前缀 `/api`）+ 把 `TESTPLATFORM_EXECUTION_BASE_URL` 改为 `http://127.0.0.1:9999/api`（`.env.example` 默认指向真实后端，切离线需显式覆盖）。
+- Compose：内置 `mock` 服务（复用后端镜像 + 脚本只读挂载），api/worker 默认 `http://mock:9999/api`，
+  `docker compose up` 即全离线可复现；联真实后端用环境变量覆盖 base_url（见 §8.2）。
 
-### 8.2 被测系统接入：管伊佳ERP（真实业务系统）
+### 8.2 被测系统接入：票多星票务平台（bookingAPI）
 
-- 文档：Swagger 2.0（`/v2/api-docs`）→ `scripts/convert_swagger2.py` 转 OpenAPI3，产物
-  [examples/jsherp-openapi3.json](examples/jsherp-openapi3.json)（320 paths / 338 operations，parse 0 warning）。
-- 鉴权适配（`execution.auth_*`，settings.yaml；凭证只放 .env 的 `ERP_TEST_USERNAME/PASSWORD`）：
-  登录 `POST /user/login`（密码 MD5 后传输）→ `data.token` → 执行层 session 级登录一次，
-  以 `X-Access-Token` 头注入全部用例请求；无 token/token 失效 ERP 返回 **HTTP 500 + "loginOut"（非 401）**。
+- 地址：本地后端根地址 `http://127.0.0.1:8088/api`（Spring Boot，`context-path=/api`；健康检查 `GET /api/actuator/health`，`status=UP`）。启动依赖本机 MySQL 3307 与 Redis 6379，步骤见 bookingAPI 仓库的 `docs/本地部署与运行说明.md`；只读本仓时用 §8.1 的离线 mock 即可跑通执行链路。
+- 文档：运行中的 `GET /api/v3/api-docs` 为 OpenAPI 3.0.1，抓取后入库
+  [examples/bookingapi-openapi3.json](examples/bookingapi-openapi3.json)（80 paths / 96 operations，平台 `openapi_parser` 解析 0 warning）。
+- 鉴权适配（`execution.auth_*`，settings.yaml；凭证只放 `.env` 的 `BOOKING_TEST_USERNAME/PASSWORD`，管理员密码见 bookingAPI 仓库 `.env` 的 `BOOKING_ADMIN_PASSWORD`）：
+  `auth_enabled=true`、登录 `POST /admin/login`（请求体 `{username, password}`）→ 响应 `data.token`（有效期 24h）→
+  执行层 session 级登录一次，以 `Authorization: Bearer <token>` 注入全部用例请求。`auth_token_prefix` 承载 `Bearer ` 这个固定前缀（默认 `Bearer `；旧式自定义头如 `X-Access-Token` 裸 token 置空串即可）。
+- 响应封套：`{code, message, data, timestamp, requestId, success}`，`code=0` 表示业务成功；无 token 访问受保护接口返回 **HTTP 401**，可直接作为「鉴权异常」类用例的期望值。
+- 历史：迁移前的管伊佳ERP（jshERP）接入为 Swagger 2.0（`/v2/api-docs`）+ `X-Access-Token` 头，产物
+  [examples/jsherp-openapi3.json](examples/jsherp-openapi3.json)（320 paths / 338 operations）保留为历史示例，不再是默认。
 
 ### 8.3 账号体系（业务领域关键信息）
 
 | 账号 | 角色 | 边界 |
 | :--- | :--- | :--- |
-| `admin` | 平台运维用户（超级管理员） | 只能配置平台菜单、创建/管理租户；不能编辑任何业务数据 |
-| `jsh`（测试账号） | 租户管理员（真正的业务管理员） | 租户内全部业务数据增删改查；凭证在 .env |
+| `admin` | 管理员（登录响应 `userLevel=10`；首次启动由 bookingAPI 的 `AdminAccountInitializer` 用 `.env` 的 `BOOKING_ADMIN_PASSWORD` 创建） | `/admin/*` 管理接口：票务维护、订单管理、统计等；密码只在 .env，文档不写明文 |
+| 普通用户（自行注册） | 客户端用户（`userLevel=1`） | `POST /user/register` 注册、`POST /user/login` 登录取 token；购物车、订单、优惠券等用户侧接口 |
 
-业务用例的生成、执行与造数据一律用租户账号 `jsh`；`admin` 登录后也无法编辑业务数据。统一带 token 的执行层会让「鉴权异常」类用例失败，演示时挑查询类正向用例（幂等无副作用）。
+业务用例的生成、执行与造数据优先用普通用户账号走 `/user/login`（与真实用户链路一致）；面向管理端的接口用 `admin` 走 `/admin/login`。
+
+执行层按用例的 **`case_type`** 决定请求头：`positive` 注入同一个有效 token，`anonymous` 不带鉴权头，`invalid_token` 带非法值，`missing_resource` 同 positive 但 path 用不存在的主键。因此在 `auth_enabled=true` 下，「鉴权异常 / 资源不存在」类用例**可以**被证伪（2026-11-17 之前不能：当时渲染层对每条用例注入同一个有效 token，401/403 用例与 200 用例渲染出逐字节相同的请求）。仍未覆盖的是「错误 scope / 过期 token」这类更细的前置条件——它们需要 `headers` 列配合，而该列只放行「一个鉴权头 + 占位符值」，暂不表达真实凭据。
 
 ## 9. 验收指标
 

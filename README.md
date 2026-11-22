@@ -20,7 +20,7 @@
 </div>
 
 > 定位：后端项目入口，覆盖项目说明、快速开始、目录结构、常见问题与文档索引。
-> 事实源：`app/main.py`、`app/api/v1/`、`app/services/`、`app/core/config.py`、`Jenkinsfile` ｜ 最后核对：2026-11-12
+> 事实源：`app/main.py`、`app/api/v1/`、`app/services/`、`app/core/config.py`、`Jenkinsfile` ｜ 最后核对：2026-11-17
 
 ## 1. 项目描述
 
@@ -47,13 +47,13 @@
 | 用例编写重复耗时 | AI 解析 OpenAPI 结构化生成，人工审核兜底 | 单接口编写耗时降低约 80% |
 | 变更后回归范围凭经验 | 接口血缘 + 分段哈希比对自动圈定 | 影响圈定 <10 s |
 | 同步执行阻塞 Web | Celery 异步解耦 + 任务级超时兜底 | Web 响应稳定 <50 ms |
-| 质量缺少度量门禁 | GitHub Actions + Jenkins 双通道产出 JUnit / coverage / Allure 标准制品 | 全项目覆盖率实测见最新 CI（2026-11-13 全量 506 用例），门槛 60/80；计数与覆盖率以最新 CI 运行为准 |
+| 质量缺少度量门禁 | GitHub Actions + Jenkins 双通道产出 JUnit / coverage / Allure 标准制品 | 门禁与评估集实测数字见 §3；阈值 60/80 |
 
 ### AI 用例智能生成
 
 用例生成链路为「OpenAPI 解析 → 结构化 Prompt → LLM 生成 → 人工审核」：LLM 只产草稿，人工确认后才转为 active。
 
-- 自研文档解析器：不依赖第三方 SDK，带容错与递归深度限制。文档超过上限（约 2 MB）直接拒绝解析；实测 320 paths / 338 operations 入库 0 warning。
+- 自研文档解析器：不依赖第三方 SDK，带容错与递归深度限制。文档超过上限（约 2 MB）直接拒绝解析；实测票多星 bookingAPI 的 OpenAPI 文档（80 paths / 96 operations）入库 0 warning。
 - 结构化提示词：正向 / 逆向 / 边界值三类用例模板，prompt 层强约束每条用例至少 1 条断言；边界规则外置 `prompts/v1/boundary_rules.md`，调整规则不改代码。
 - 三层防幻觉护栏：LLM 输出先过 Pydantic Schema 严格校验，状态恒为 `draft`，不允许自动激活；`operation_id` 由服务端注入，`trust_score` 记录血缘可信度。
 - 成本审计封装：`llm_client` 是唯一封装，连接 / 读超时 5 s / 60 s，瞬时异常重试上限 3 次（指数退避），输入长度预检 5 万字符；每次生成落 token 与成本审计记录。
@@ -93,8 +93,8 @@ CI 的每个 job 都设有 fail-under 阈值，不达标即拦截合入；测试
 - 标准报告产物：一次 pytest 同时产 `reports/junit.xml`（逐用例）、`reports/coverage.xml` + `reports/htmlcov`（覆盖率趋势与行级明细）、`reports/allure-results`（Allure 测试结果）。这三种格式都是流水线可直接消费的交换格式，报告因此有「页面」与「制品」两种读法。
 - 发布与归档：Actions 侧用 `EnricoMi/publish-unit-test-result-action` 把逐用例结果发到 Checks / PR 注释，`upload-artifact` 归档 `reports/`（保留 14 天）；Jenkins 侧 `junit` + `recordCoverage` + `publishHTML`（coverage HTML）+ `allure` + `archiveArtifacts`（`reports/**`）。构建失败同样挂报告，构建页可直接点开红用例。
 - 报告层不判门禁：发布步骤带 `hashFiles` 守卫与 `continue-on-error`，Jenkins 的 `recordCoverage` 包 `fileExists`、Allure 步骤包 `try/catch`。收集期崩溃时不产 `junit.xml`，这些守卫让「报告发布失败」不会伪装成「测试失败」，也不把已通过的测试判红。
-- 门禁实测：`pytest -q` 506 passed / 4 deselected（`slow` e2e 被默认 `addopts` 排除，`pytest -m slow` 单独跑），全项目覆盖率 93.63%；`ruff check` / `ruff format --check` 与 `scripts/doc_check.py` 全绿（2026-11-13 本地全量复跑）。
-- 真实 Jenkins 验证：在与 `Jenkinsfile` 等价的 Windows job 上跑完 build #7 / #8（SUCCESS，当时 368 passed / 4 deselected；此后用例数增加，最新本地全量为 410），`junit` 收 368 条用例，coverage 趋势页与 `Allure Report` 页均返回 200，`allure-results` / `allure-report` / `junit.xml` / `coverage.xml` / `htmlcov` 全部进构建归档。这是「在真实 Jenkins 上完成过一次完整验证」，不等于生产集成；仓库内 `Jenkinsfile` 走 `sh` 与 `.venv/bin`，需要 Linux agent，跨机器复现还取决于 Jenkins 插件与 Allure 工具链配置。
+- 门禁实测（2026-11-17 本地全量复跑，**本文是唯一数字来源**）：`pytest` **559 passed / 33 deselected**；`33 deselected` = 4 条仅 `slow` 的 e2e + 29 条 `eval`（评估集）。`slow` 单列跑 `pytest -m "slow and not eval"` = 4 条（3 passed / 1 skipped，无 LLM key 时跳过真 LLM 那条）；评估集 `pytest -m eval` = 29 条（有 key 全绿约 90s、成本约 $0.025/轮；无 key 时 20 passed / 9 skipped）。`ruff check` / `ruff format --check` 与 `scripts/doc_check.py`、`scripts/doc_hygiene.py`、`scripts/encoding_check.py`、`scripts/check_lock.py` 全绿。**覆盖率随用例数变化，本文不引用历史值**——需要时按同一次 CI run 的 `reports/coverage.xml` 读。
+- 真实 Jenkins 验证：在与 `Jenkinsfile` 等价的 Windows job 上跑完 build #7 / #8（SUCCESS，当时 368 passed / 4 deselected），`junit` 收 368 条用例，coverage 趋势页与 `Allure Report` 页均返回 200，`allure-results` / `allure-report` / `junit.xml` / `coverage.xml` / `htmlcov` 全部进构建归档。这是「在真实 Jenkins 上完成过一次完整验证」，不等于生产集成；仓库内 `Jenkinsfile` 走 `sh` 与 `.venv/bin`，需要 Linux agent，跨机器复现还取决于 Jenkins 插件与 Allure 工具链配置。
 - 接口鉴权防护：HTTPBearer 统一依赖注入，无凭证返回 401、凭证错误返回 403；`/health` 免鉴权作探针，`/docs` 在生产环境可一键关闭。
 - 全链路追踪：`X-Request-ID` 中间件让 Web → Celery → LLM 的日志贯穿同一请求 id，故障可按 id 一次性检索定位。
 - AI 治理红线：LLM 调用必须走唯一封装，输出必过 Schema 校验，生成结果恒为 `draft`，密钥只放 `.env`，测试必 mock LLM。
@@ -148,7 +148,7 @@ stateDiagram-v2
 | 异步执行层 | Celery 5、subprocess + pytest、执行器抽象（local / jenkins） | 任务解耦、进程隔离执行、超时强杀、报告回读 |
 | AI 能力层 | DeepSeek API（OpenAI 兼容）、自研 OpenAPI 3.0 解析器、结构化 Prompt | 用例智能生成、三层防幻觉护栏与成本审计 |
 | 质量与交付 | pytest、ruff、JUnit / coverage / Allure 报告、GitHub Actions、Jenkins、Docker Compose | 测试门禁、静态检查、双通道 CI、报告发布与归档、容器化 |
-| 配套前端 | Vue 3、Element Plus、Pinia、Vite、Vitest | 四页管理界面与 64 个单测（独立仓库，见文首链接） |
+| 配套前端 | Vue 3、Element Plus、Pinia、Vite、Vitest | 四页管理界面与 73 个单测（独立仓库，见文首链接） |
 
 ## 6. 快速开始
 
@@ -167,7 +167,7 @@ stateDiagram-v2
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `pytest -q` | 后端测试门禁（单元 / 接口 / 任务），2026-11-13 实测 506 passed / 4 deselected |
+| `pytest -q` | 后端测试门禁（单元 / 接口 / 任务），2026-11-17 实测 559 passed / 33 deselected |
 | `pytest -m slow` | 慢测试 / e2e 冒烟（CI 单独 job，不随默认门禁） |
 | `pytest -m slow tests/e2e/test_real_full_chain.py -s` | 真实全链路 e2e：真 LLM（配置里的 OpenAI 兼容端点）+ 真 pytest 子进程 + 真 HTTP；进程级用 `REAL_E2E_PROCESS=1`（见下） |
 | `pytest --junitxml=reports/junit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/htmlcov` | 本地复现 CI 报告产物（先建 `reports/`；JUnit + coverage XML/HTML）。Allure 结果由 `--alluredir=reports/allure-results --clean-alluredir` 产出，该参数由 `dev` extras 中的 `allure-pytest` 提供（`pip install -e ".[dev]"` 已包含，本地可完整复现 CI/Jenkins 的同一套产物） |
@@ -178,7 +178,7 @@ stateDiagram-v2
 | `scripts\start_all.bat` | 一键拉起 Web + Worker + Beat（三个窗口） |
 | `scripts\start_beat.bat` | 只起 Celery Beat（周期僵尸回收；与 Worker 分开重启） |
 | `scripts\reset_db.bat` | 重置开发库（schema 漂移时） |
-| `python scripts/mock_target.py` | 启动本地被测 mock 服务（:9999） |
+| `python scripts/mock_target.py` | 启动本地票多星兼容被测 mock 服务（:9999/api） |
 | `docker compose up --build` | 容器起后端全栈（api + worker + beat + redis + mock，五服务，全离线） |
 | `docker compose --profile frontend up --build` | 追加前端 `web` 服务（nginx，六服务）；需把前端仓 clone 到同级 `../frontend` |
 | `docker compose --profile frontend down` | 连 profile 服务一起下掉（`down` 默认不清理 profile 服务） |
@@ -201,7 +201,7 @@ pytest -m slow tests/e2e/test_real_full_chain.py -s
 $env:REAL_E2E_PROCESS=1; pytest -m slow tests/e2e/test_real_full_chain.py -s
 ```
 
-> 被测服务默认起本地 `scripts/mock_target.py`（真 socket，不是 HTTP 客户端替身）；联调真系统时设 `REAL_E2E_BASE_URL` 指向它，测试代码不变。
+> 被测服务默认起本地 `scripts/mock_target.py`（票多星兼容 mock，真 socket，不是 HTTP 客户端替身）；联调真实 bookingAPI 时设 `REAL_E2E_BASE_URL` 指向 `http://127.0.0.1:8088/api`，测试代码不变。
 
 ### 后端启动
 
@@ -215,8 +215,11 @@ pip install -e ".[dev]"
 copy config\settings.example.yaml config\settings.yaml
 copy .env.example .env          # 编辑 .env：填入 Redis 密码；AI 生成功能再填 DEEPSEEK_API_KEY
 
-# 3. 启动本地被测 mock 服务（另开终端，保持运行）；.env.example 的 execution.base_url 即指向它
-python scripts/mock_target.py   # 监听 127.0.0.1:9999
+# 3. 启动被测系统（二选一，另开终端保持运行）
+#    a) 真实票多星 bookingAPI（默认）：.env.example 的 execution.base_url 即指向 http://127.0.0.1:8088/api，
+#       首次启动见 bookingAPI 仓库的 docs/本地部署与运行说明.md（MySQL 3307 + Redis 6379）
+#    b) 离线兜底：先把 .env 的 TESTPLATFORM_EXECUTION_BASE_URL 改为 http://127.0.0.1:9999/api，再起 mock：
+python scripts/mock_target.py   # 票多星兼容 mock，监听 127.0.0.1:9999/api
 
 # 4. 启动 Web 服务
 uvicorn app.main:app --port 8000
@@ -241,7 +244,7 @@ celery -A app.celery_app:celery_app beat
 docker compose up --build
 ```
 
-启动后：后端 API `http://127.0.0.1:8000/docs`，容器内已内置 mock 服务，无需另起被测系统。编排里 `beat` 是独立服务（调度表来自 `app/celery_app.py` 的 `beat_schedule`，间隔取 `celery.stale_scan_interval`），`api` / `worker` / `beat` 共用同一个 SQLite 卷，Worker 固定 `--pool=solo --concurrency=1` 单写者。
+启动后：后端 API `http://127.0.0.1:8000/docs`，容器内已内置票多星兼容 mock 服务，无需另起被测系统。编排里 `beat` 是独立服务（调度表来自 `app/celery_app.py` 的 `beat_schedule`，间隔取 `celery.stale_scan_interval`），`api` / `worker` / `beat` 共用同一个 SQLite 卷，Worker 固定 `--pool=solo --concurrency=1` 单写者。
 
 > **AI 生成需要宿主提供 API key**：容器不继承宿主环境变量，compose 只透传显式声明的几项。运行前在宿主机设好 key（或写进 `.env`，compose 会自动读取同名变量）：
 >
@@ -276,14 +279,16 @@ docker compose up --build
 > `web` 在 `frontend` profile 里，未 clone 前端时**不会报错**：默认 `docker compose up --build` 只起后端 5 个服务（`api`/`worker`/`beat`/`redis`/`mock`），加 `--profile frontend` 是六服务。
 > 注意：`docker compose down` 默认不会清理 profile 服务，完整下掉请用 `docker compose --profile frontend down`。
 
-### 被测系统接入（两种形态，`execution.base_url` 切换）
+### 被测系统接入（默认票多星 bookingAPI，离线 mock 兜底）
 
 | 形态 | 说明 | 适用 |
 | :--- | :--- | :--- |
-| 离线 mock | `scripts/mock_target.py`（httpbin 兼容子集：`/get`、`/post`、`/status/{code}`、`/delay/{n}`、`/bearer`） | 日常联调，全离线可复现，不依赖外网 |
-| 管伊佳ERP（真实业务系统） | 本机 `:9999/jshERP-boot`；Swagger2 文档经 `scripts/convert_swagger2.py` 转 OpenAPI3 入库（320 paths / 338 operations），执行层自动登录取 token 注入请求头 | 真实业务链路联调（端到端冒烟 4/4 passed） |
+| 票多星票务平台 bookingAPI（默认） | 本机 `http://127.0.0.1:8088/api`（Spring Boot，context-path=`/api`）；OpenAPI 3 文档由运行中的 `/api/v3/api-docs` 抓取入库（[examples/bookingapi-openapi3.json](docs/examples/bookingapi-openapi3.json)，80 paths / 96 operations）；执行层自动登录 `POST /admin/login` 取 `data.token`，以 `Authorization: Bearer <token>` 注入请求头 | 真实业务链路联调（票务查询、购物车、订单等需登录场景） |
+| 离线 mock（兜底） | `scripts/mock_target.py` 提供票多星兼容 mock：与 bookingAPI 同形状的端点（登录 / 票务 / 分类 / 健康检查）与 `{code, message, data}` 响应封套；本地 `http://127.0.0.1:9999/api`，compose 内 `http://mock:9999/api` | 日常联调与离线演示，不依赖真实后端，全离线可复现 |
 
-真实系统需要登录态时，执行层按 `execution.auth_*` 配置自动适配；凭证只放 `.env`（`ERP_TEST_USERNAME/PASSWORD`），生成的测试文件不含密钥。详见 [docs/execution-engine.md](docs/execution-engine.md)。
+真实系统需要登录态时，执行层按 `execution.auth_*` 配置自动适配（登录路径、请求体模板、token 提取路径与 `Bearer ` 前缀都在配置里）；凭证只放 `.env`（`BOOKING_TEST_USERNAME` / `BOOKING_TEST_PASSWORD`，管理员密码见 bookingAPI 仓库 `.env` 的 `BOOKING_ADMIN_PASSWORD`），生成的测试文件不含密钥。详见 [docs/execution-engine.md](docs/execution-engine.md) §8.2。
+
+> 历史：更早的被测系统是管伊佳ERP（jshERP，本机 `:9999/jshERP-boot`，Swagger2 经 `scripts/convert_swagger2.py` 转 OpenAPI3、`X-Access-Token` 鉴权），该接入已下线，[examples/jsherp-openapi3.json](docs/examples/jsherp-openapi3.json) 与相关脚本作为历史迁移产物保留，不再作为默认示例。
 
 ### 前端启动
 
@@ -334,7 +339,7 @@ ApiTestPlatform_Backend/        # 本仓库（后端）
 | 历史任务点「报告」404 | 旧任务行仍存 `/static/...`（该静态面已摘除）：运行 `python scripts/fix_report_links.py` 迁移 |
 | Web 服务连不上 Redis | 确认 127.0.0.1:6379 可达，`.env` 中 `TESTPLATFORM_REDIS_PASSWORD` 与实际 requirepass 一致；密码含 `@ : / #` 也会被正确转义 |
 | AI 生成任务一直排队 / 失败 | 确认 Worker 已启动、`DEEPSEEK_API_KEY` 已填入 `.env`；生成任务总时长预算 llm.task_timeout_seconds（默认 600 s，任务内自检并透传到每次 LLM 调用） |
-| 执行任务 FAILED | 确认被测服务已启动（`python scripts/mock_target.py`），`execution.base_url` 与之一致；同输入任务可直接重试 |
+| 执行任务 FAILED | 确认被测服务已启动（`python scripts/mock_target.py` 的离线 mock，或真实 bookingAPI 的 `http://127.0.0.1:8088/api`），`execution.base_url` 与之一致；同输入任务可直接重试 |
 | Worker 消费了其他环境的消息 | 多环境共用一个 Redis：按环境改 `TESTPLATFORM_CELERY_QUEUE`（默认 `testplatform`） |
 | 执行任务落 `JENKINS_*` 错误 | `execution.executor=jenkins` 需 `jenkins.base_url` / `username` / `job_name` 齐备且 `.env` 有 `JENKINS_API_TOKEN`：缺配置为 `JENKINS_NOT_CONFIGURED`，连不上为 `JENKINS_UNAVAILABLE`，触发被拒为 `JENKINS_TRIGGER_FAILED`；token 只写环境变量，不写进 settings |
 | Jenkins 构建结束但拿不到 JUnit | job 需参数化并接收 `TASK_ID` / `CASE_IDS` / `BASE_URL`，制品路径与 `jenkins.artifact_path`（默认 `reports/junit.xml`）一致；先用 `python scripts/jenkins_smoke.py` 单验「触发 → 轮询 → 下载 → 解析」 |

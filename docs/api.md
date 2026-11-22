@@ -2,9 +2,11 @@
 # REST API 设计（api.md）
 
 > 定位：对外接口契约，包括端点、状态码、请求与响应字段、错误码和鉴权语义。
-> 事实源：`app/api/v1/*.py`、`app/schemas/*.py`、`app/core/exceptions.py`、`app/services/executors/` ｜ 最后核对：2026-11-12
+> 事实源：`app/api/v1/*.py`、`app/schemas/*.py`、`app/core/exceptions.py`、`app/services/executors/` ｜ 最后核对：2026-11-17
 
 鉴权在路由层统一挂依赖（见 [architecture.md](architecture.md) §2），任务状态机见 [database.md](database.md) §3.2。
+
+平台默认被测系统为票多星票务平台 bookingAPI（本地 `http://127.0.0.1:8088/api`）：接口封套同为 `{code, message, data}`（`code=0` 成功），鉴权为 `Authorization: Bearer <token>`；下文的用例示例按该系统的真实 operationId 给出。
 
 ## 1. 通用约定
 
@@ -100,21 +102,44 @@
 
 ```json
 {
-  "name": "httpbin-get",
-  "method": "GET",
-  "path": "/get",
-  "operation_id": "httpbin_get",
+  "name": "booking-add-to-cart",
+  "method": "POST",
+  "path": "/cart/add",
+  "operation_id": "addToCart",
   "params": {},
-  "body": null,
+  "body": {
+    "ticketId": 1,
+    "sessionId": 1,
+    "priceLevelId": 1,
+    "priceLevelName": "VIP区",
+    "quantity": 2,
+    "unitPrice": 299.0
+  },
   "expected_status": 200,
+  "case_type": "positive",
   "assertions": [
     {"path": "status_code", "op": "eq", "value": 200},
-    {"path": "data.id", "op": "eq", "value": 1}
+    {"path": "code", "op": "eq", "value": 0}
   ]
 }
 ```
 
 约束：`method` 白名单校验；`operation_id` 必填（min_length=1，血缘映射）；`status` 默认 `draft`；`assertions` 逐条过 `AssertionItem` 校验（`path` 仅允许 `status_code` 或 `a.b.0.c` 形式的点路径白名单正则、`op` ∈ eq/ne/contains/exists、`extra="forbid"`），非法即 422。校验通过后由执行引擎渲染进生成的 pytest 文件逐条求值。
+
+**`case_type`（用例前置条件类型，默认 `positive`）**：决定执行层渲染出什么样的请求头。缺这个字段时「期望 401」与「期望 200」会渲染出逐字节相同的请求——反向用例结构上不可证伪。
+
+| 取值 | 请求头 | 生成文件签名 | 用途 |
+| :--- | :--- | :--- | :--- |
+| `positive` | 有效 token（`execution.auth_*`） | `(token)` | 正向 / 缺必填 / 类型 / 枚举 / 越界 |
+| `anonymous` | 不带鉴权头 | `()` | 验「未登录应被拒」 |
+| `invalid_token` | 鉴权头存在但值非法 | `()` | 验「验签失败」 |
+| `missing_resource` | 同 `positive` | `(token)` | 验「资源不存在」（path 自带不存在的主键） |
+
+`anonymous` / `invalid_token` 的 `signature` 必须是 `()`：否则 pytest 会先跑 `conftest.py` 的 session 登录 fixture，「测无 token 应 401」反而变成一次带有效 token 的请求。语义校验据此设两条规则：`anonymous`/`invalid_token` 且 `expected_status < 400` 判 error（前置条件与期望自相矛盾）；`positive` 且期望 401/403 判 warn（降分留痕，不拒）。
+
+**`headers`（可选，只读展示为主）**：显式请求头覆盖，**只允许一个键 + 占位符值**（如 `{"Authorization": "<INVALID_TOKEN>"}`）。收得这么紧是因为它会被 `repr` 拼进生成的执行文件：放开成任意 KV 会同时打开两个面——绕过 `execution.auth_token_prefix` 的配置一致性，以及把真实凭据经用例落进产物。要表达的新场景先加 `case_type`，再考虑放开。
+
+**生成链路同口径**：LLM 输出契约（`GeneratedCase`）只含 `case_type`，**不含 `headers`**——LLM 无权指定具体请求头值，请求头由渲染层按 `case_type` + `execution.auth_*` 推导。
 
 **POST /cases/{case_id}/confirm**：请求体 `{reviewer: "alice"}`。仅 `draft→active`，已 active 时幂等返回。禁止任何自动化路径直接置 active（防幻觉护栏）。
 
@@ -197,7 +222,7 @@
 
 ## 5. 前端使用说明
 
-- 后端界面为 Swagger UI（`/docs`）：所有操作直接在 Swagger UI 完成。先点右上角 Authorize 输入 Bearer Token，再创建用例（operation_id 写死如 `httpbin_get`）、确认 active、触发执行（202 返回 `data.id` 后轮询 `GET /tasks/{id}` 看 `pending→running→success`）、查看 results 并带鉴权取报告。
+- 后端界面为 Swagger UI（`/docs`）：所有操作直接在 Swagger UI 完成。先点右上角 Authorize 输入 Bearer Token，再创建用例（operation_id 用导入文档里的真实 operationId，如 `addToCart`；票多星 bookingAPI 的 `GET /tickets` 对应 `list`）、确认 active、触发执行（202 返回 `data.id` 后轮询 `GET /tasks/{id}` 看 `pending→running→success`）、查看 results 并带鉴权取报告。
 - Vue 前端（前端已实现）：`frontend/` 独立仓库（Vue 3 + TS + Element Plus），含仪表盘、用例管理、任务执行、AI 生成四个页面。dev 环境经 Vite 代理（`/api`、`/docs`）同源访问后端；令牌在顶栏「令牌」或仪表盘空态配置（`testplatform-dev-token`）。详见 [frontend/README.md](https://github.com/Testamentt/ApiTestPlatform_Frontend/blob/master/README.md)。
 - 一次完整调用顺序：`POST /cases`（2 条）→ `POST /cases/{id}/confirm` → `POST /tasks`（202，取响应 `data.id`）→ 轮询 `GET /tasks/{id}` → `GET /tasks/{id}/results` → `GET /tasks/{id}/report`（带鉴权取报告原文）。
 

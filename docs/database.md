@@ -41,9 +41,16 @@
 | trust_score | INTEGER | NOT NULL DEFAULT 100 | 血缘可信度 0-100：手工=100；AI 用例逐条计算（`app/services/case_quality.py`，100 起评按项扣分）；`CaseRead` API 可观测，扣分原因见 `quality_flags`；低分需重点复核 |
 | quality_flags | JSON | NULL | AI 用例的扣分原因，`[{reason, penalty}]`；手工用例为 NULL。why 单独成列而不并入 `generation_logs`：审计日志的粒度是「一次 LLM 调用」（一个 operation 一行），装不下逐条用例结论 |
 | reviewer | VARCHAR(64) | NULL | 批准人审计：`confirm` 写入；`active` 用例被 update 改动语义字段时由语义闸清空（批准随内容失效，2026-10-08） |
+| case_type | VARCHAR(24) | NOT NULL DEFAULT 'positive' | 用例前置条件类型：positive / anonymous / invalid_token / missing_resource。**决定执行层渲染出什么请求头**（`app/utils/case_generator.py`）。why 必须有这一列：此前渲染层对每条用例注入同一个有效 token，「期望 401」与「期望 200」渲染出逐字节相同的请求 —— 鉴权异常/资源不存在类用例结构上不可证伪（2026-11-17 修复） |
+| headers | JSON | NULL | 显式请求头覆盖，**只允许一个键 + 占位符值**（如 `{"Authorization": "<INVALID_TOKEN>"}`）。why 收得这么紧：取值会 repr 进生成的执行文件，放开成任意 KV 会绕过 `execution.auth_token_prefix` 的配置一致性，并把真实凭据落进产物。白名单见 `app/schemas/case.py::_validate_headers_shape` |
+| generated_task_id | INTEGER | NULL, 索引 | 血缘：本用例由哪个生成任务产出（手工用例 NULL）。why 没有它就算不出「某次生成任务的采纳率」 |
+| generated_fingerprint | VARCHAR(64) | NULL | 生成那一刻的内容指纹（`app/services/generation_service.py::case_fingerprint`：method/path/params/body/expected_status/assertions 的 sha256）。confirm 时与当前内容重算比对，即可区分「原样采纳」与「改过再采纳」 |
+| confirmed_at | DATETIME | NULL | 批准时间（UTC naive，与全表时间戳同口径）。why `reviewer` 只记录「谁」，没有「什么时候」就算不出审核时长 |
 | created_at / updated_at | DATETIME | NOT NULL, server_default=now / onupdate | |
 
-索引：`ix_test_cases_operation_id(operation_id)`（SQLAlchemy `index=True` 默认前缀）、`idx_test_cases_status(status)`。
+索引：`ix_test_cases_operation_id(operation_id)`（SQLAlchemy `index=True` 默认前缀）、`idx_test_cases_status(status)`、`ix_test_cases_generated_task_id(generated_task_id)`。
+
+> 加列批次（`scripts/migrate_db.py` 可补，`create_all` 不 ALTER）：`case_type` / `headers` 属 2026-11-17 第一批；`generated_task_id` / `generated_fingerprint` / `confirmed_at` 属同批次第二批。两批均带默认值或允许 NULL，**存量行读出 `positive` + NULL，行为与加列前一致**——这是可安全回滚的根据。
 
 ### 2.2 tasks（执行任务表，结果直接落 result_summary JSON）
 

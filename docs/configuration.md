@@ -2,7 +2,7 @@
 # 配置管理设计（configuration.md）
 
 > 定位：配置怎么定义与覆盖，包括十段字段树、env 覆盖机制与三处同步清单。
-> 事实源：`app/core/config.py`、`config/settings.example.yaml`、`.env.example` ｜ 最后核对：2026-11-12
+> 事实源：`app/core/config.py`、`config/settings.example.yaml`、`.env.example` ｜ 最后核对：2026-11-17
 
 配置统一放 `config/`，由 Pydantic 模型加手动 env 合并加载（见 §1）。
 
@@ -89,16 +89,17 @@ def get_settings() -> Settings:
 | :--- | :--- | :--- |
 | execution.executor | local | 执行器选择：`local`=平台起 pytest 子进程；`jenkins`=投递 Jenkins 并回读 JUnit（见 §2.10） |
 | execution.workspace_dir | .workspace | 按任务隔离的工作目录：动态测试文件 / report.xml / HTML 报告；Jenkins 执行时回读的制品落 `jenkins-junit.xml` |
-| execution.base_url | http://httpbin.org | 被测接口 base_url。代码与 `settings.example.yaml` 默认 httpbin.org；`.env.example` 用本地 mock `http://127.0.0.1:9999`（`scripts/mock_target.py`）；管伊佳ERP 为 `http://127.0.0.1:9999/jshERP-boot`；compose 用 `http://mock:9999` 全离线（多环境表尚未建模，切换靠 env 覆盖） |
+| execution.base_url | http://127.0.0.1:8088/api | 被测接口 base_url。代码、`settings.example.yaml` 与 `.env.example` 默认都指向票多星票务平台 bookingAPI 本地后端（Java/Spring Boot，context-path=`/api`）；离线演示改用票多星兼容 mock `http://127.0.0.1:9999/api`（`scripts/mock_target.py`）；compose 用 `http://mock:9999/api` 全离线（多环境表尚未建模，切换靠 env 覆盖） |
 | execution.pytest_timeout | 300 | 默认 subprocess 超时阈值（任务级 `timeout_seconds` 缺省时使用；来自 config，禁止硬编码） |
 | execution.command_whitelist | [python, python3*, pytest] | run_cmd 命令白名单；`*` 尾缀表示前缀匹配（兼容 Linux/Docker 的 `python3.12`） |
-| execution.auth_enabled | false | 被测系统鉴权适配开关：true 时执行层在 workspace 生成登录 conftest（session fixture 登录取 token 注入请求头，N 条用例只登 1 次） |
-| execution.auth_login_path | "" | 登录接口路径（与 base_url 同源拼接） |
+| execution.auth_enabled | false | 被测系统鉴权适配开关：true 时执行层在 workspace 生成登录 conftest（session fixture 登录取 token 注入请求头，N 条用例只登 1 次）。票多星 bookingAPI 的受保护接口需要登录态，接入时在 `config/settings.yaml` 设为 true |
+| execution.auth_login_path | /admin/login | 登录接口路径（与 base_url 同源拼接）。bookingAPI 另有普通用户登录 `/user/login`，按用例面向的账号体系统一选择 |
 | execution.auth_login_body | `{"username": "{username}", "password": "{password}"}` | 登录体字段名模板（`{username}`/`{password}` 运行期替换；要求平坦字符串 dict，嵌套字段不支持） |
-| execution.auth_username_env / auth_password_env | ERP_TEST_USERNAME / ERP_TEST_PASSWORD | 登录凭证环境变量名：密钥只放 .env，pytest 运行时读取，生成文件不含凭证 |
-| execution.auth_token_header | X-Access-Token | 登录后注入每个请求头的 token 字段名 |
-| execution.auth_token_field | data.token | 登录响应里 token 的点路径提取（如 `data.token`） |
-| execution.auth_password_encoding | plain | plain\|md5（部分旧系统密码需摘要后传输） |
+| execution.auth_username_env / auth_password_env | BOOKING_TEST_USERNAME / BOOKING_TEST_PASSWORD | 登录凭证环境变量名：密钥只放 .env，pytest 运行时读取，生成文件不含凭证 |
+| execution.auth_token_header | Authorization | 登录后注入每个请求头的 token 字段名（bookingAPI 为 `Authorization`） |
+| execution.auth_token_prefix | `Bearer `（尾部带一个空格） | 新增配置键：token 值注入前的固定前缀。bookingAPI 要求 `Authorization: Bearer <token>`，默认即 `Bearer `；旧式自定义头（如 `X-Access-Token` 裸 token）显式置空串即回到历史行为 |
+| execution.auth_token_field | data.token | 登录响应里 token 的点路径提取（bookingAPI 登录响应 `data.token`） |
+| execution.auth_password_encoding | plain | plain\|md5（部分旧系统密码需摘要后传输；bookingAPI 为明文传输） |
 
 > auth_* 用扁平字段而非嵌套 dict，是因为 env 合并（`_merge_env_overrides`）只支持一级 `section.field`；登录体是 dict，不支持 env 覆盖，需在 `config/settings.yaml` 配置。
 
@@ -194,15 +195,20 @@ TESTPLATFORM_CELERY_STALE_SCAN_INTERVAL=60             # 僵尸回收扫描周�
 TESTPLATFORM_CELERY_QUEUE=testplatform                 # 队列名即环境命名空间（多环境同机隔离）
 
 # ---- Execution ----
-# 被测接口 base_url：默认本地 mock（先 python scripts/mock_target.py）；ERP 场景改为 :9999/jshERP-boot
-TESTPLATFORM_EXECUTION_BASE_URL=http://127.0.0.1:9999
+# 被测接口 base_url：默认指向真实票多星 bookingAPI（http://127.0.0.1:8088/api，需先起被测系统）；
+# 离线演示（不依赖真实后端）先 python scripts/mock_target.py，再改 http://127.0.0.1:9999/api
+# 该变量同时被生成的 pytest 文件在运行时读取（见 execution-engine.md §4）：同一份生成产物
+# 不必重新渲染即可指到另一套环境。变量名不能简化成 TESTPLATFORM_BASE_URL——那会被
+# _merge_env_overrides 拆成 section=base，而 Settings 是 extra="forbid"，平台启动即 ValidationError。
+TESTPLATFORM_EXECUTION_BASE_URL=http://127.0.0.1:8088/api
 TESTPLATFORM_EXECUTION_PYTEST_TIMEOUT=300
 # 执行器：local=平台子进程跑 pytest（默认）；jenkins=投递 Jenkins 并回读 JUnit
 TESTPLATFORM_EXECUTION_EXECUTOR=local
 # 被测系统登录凭证（execution.auth_enabled 时使用；密钥只放 .env）
-# 鉴权开关/登录体模板在 config/settings.yaml 的 execution.auth_* 段（登录体是 dict，不支持 env 覆盖）
-ERP_TEST_USERNAME=jsh
-ERP_TEST_PASSWORD=your_erp_password
+# 鉴权开关/登录体模板/请求头与 Bearer 前缀在 config/settings.yaml 的 execution.auth_* 段（登录体是 dict，不支持 env 覆盖）
+# 票多星 bookingAPI：管理员登录 POST /admin/login；密码见被测系统 .env 的 BOOKING_ADMIN_PASSWORD，真实值勿入库
+BOOKING_TEST_USERNAME=admin
+BOOKING_TEST_PASSWORD=your_booking_admin_password
 
 # ---- Jenkins 集成（execution.executor=jenkins 时使用）----
 TESTPLATFORM_JENKINS_BASE_URL=http://127.0.0.1:8080
@@ -248,7 +254,7 @@ TESTPLATFORM_SECURITY_RATE_LIMIT_WINDOW_SECONDS=60
 
 ## 4. settings.example.yaml 契约
 
-`config/settings.example.yaml` 列出全部配置段、默认值与说明，注释标明「复制为 settings.yaml 使用（已被 .gitignore 忽略）」。两份示例覆盖同一组配置段，但粒度不同：yaml 是完整契约（含全部默认值与注释掉的鉴权示例），`.env.example` 只列常用覆盖项，不是逐键镜像。容器镜像用 example 兜底为 settings.yaml（`Dockerfile` 的 COPY），运行配置走 env 覆盖。注意 `execution.auth_*` 的 8 个鉴权键在 example 中为注释示例（按需取消注释），其中 `auth_login_body` 是 dict，不支持 env 覆盖。
+`config/settings.example.yaml` 列出全部配置段、默认值与说明，注释标明「复制为 settings.yaml 使用（已被 .gitignore 忽略）」。两份示例覆盖同一组配置段，但粒度不同：yaml 是完整契约（含全部默认值与注释掉的鉴权示例），`.env.example` 只列常用覆盖项，不是逐键镜像。容器镜像用 example 兜底为 settings.yaml（`Dockerfile` 的 COPY），运行配置走 env 覆盖。注意 `execution.auth_*` 的 9 个鉴权键（含新增的 `auth_token_prefix`）以票多星 bookingAPI 为例配置，其中 `auth_login_body` 是 dict，不支持 env 覆盖。
 
 ## 5. 本地与生产差异
 
@@ -258,7 +264,7 @@ TESTPLATFORM_SECURITY_RATE_LIMIT_WINDOW_SECONDS=60
 | Redis | 3.2 本地（127.0.0.1:6379） | Redis 7（compose 服务，内网隔离无密码） |
 | Worker | `--pool=solo` | `--pool=solo --concurrency=1`（单写者串行写 SQLite） |
 | 执行器 | `execution.executor=local`（默认） | 同为默认，可切 `jenkins`（需配好 `jenkins.*` 与 `.env` token，见 §2.10） |
-| base_url | 本地 mock（127.0.0.1:9999）或管伊佳ERP（:9999/jshERP-boot） | 容器内置 mock 服务（`http://mock:9999` 全离线）或 env 覆盖真环境；被测系统鉴权经 `execution.auth_*` 适配 |
+| base_url | 本地票多星兼容 mock（`http://127.0.0.1:9999/api`）或真实 bookingAPI（`http://127.0.0.1:8088/api`） | 容器内置 mock 服务（`http://mock:9999/api` 全离线）或 env 覆盖真环境；被测系统鉴权经 `execution.auth_*` 适配（Bearer token 前缀走 `execution.auth_token_prefix`） |
 | /docs | 默认开（docs_enabled=true） | 设 `TESTPLATFORM_APP_DOCS_ENABLED=false` 关闭 |
 | 鉴权 | Bearer Token（dev 默认 token） | Bearer Token（env 注入生产 token）；可叠加 JWT 与限流（建议生产开启） |
 | 队列隔离 | 默认 `celery.queue=testplatform` | 多环境共用一个 Redis 时按环境改 `celery.queue` |
