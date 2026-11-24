@@ -253,6 +253,12 @@ def iter_files(root: Path) -> list[Path]:
                 continue
             if entry.suffix in SKIP_SUFFIXES or entry.name in SKIP_NAMES:
                 continue
+            # why 按前缀排除而不是只列精确名：coverage 会写 `.coverage.<host>.<pid>.<rand>`
+            # 这类并行数据文件（二进制），只列 `.coverage` 排不掉它们。实测在同一个进程里
+            # 用 `--cov` 跑测试时，门禁恰好扫到正在写的临时文件而误报 E1「不是合法 UTF-8」——
+            # 门禁本身没错，但它把生成物当成了源文件。生成物一律不该进受检集合。
+            if entry.name.startswith(".coverage"):
+                continue
             out.append(entry)
     return sorted(out)
 

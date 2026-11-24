@@ -245,3 +245,19 @@ def test_gate_source_needs_no_own_exemption():
     results = encoding.run(ROOT)
     offenders = {p.where for r in results for p in r.problems if p.code == "E4"}
     assert "scripts/encoding_check.py" not in offenders
+
+# ------------------------------------------------- 生成物排除（收件集合口径）
+
+
+def test_coverage_data_files_are_not_treated_as_sources(tmp_path):
+    """coverage 的并行数据文件必须被排除。
+
+    why：`--cov` 会写 `.coverage.<host>.<pid>.<rand>` 这类二进制文件，只排除精确名
+    `.coverage` 排不掉它们。实测在同一个进程里跑覆盖率 + 门禁时，门禁扫到正在写的临时
+    文件而误报 E1「不是合法 UTF-8」——门禁没错，是它把生成物当成了源文件。
+    """
+    _write(tmp_path / "ok.py", _header().encode(UTF8))
+    # 二进制内容：作为源文件必然判 E1
+    (tmp_path / ".coverage.faketest.123").write_bytes(b"\xff\xfe\x00\x01")
+    codes = _codes(encoding.run(tmp_path))
+    assert "E1" not in codes
