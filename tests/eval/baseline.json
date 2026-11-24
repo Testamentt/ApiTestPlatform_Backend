@@ -1,19 +1,22 @@
 {
   "prompt_version": "v1",
-  "prompt_sha256": "20f2d2abcfabbb2bb716275b22dacb72036930f1a36ad7bf25f8738e7273818c",
+  "prompt_sha256": "51d1928a08c4d81965dd55734c2dad77b30f88d37a7402c4f48df601d7dbfb3f",
   "model": "deepseek/deepseek-v4.1-flash",
-  "generated_at": "2026-11-17T03:48:39Z",
+  "generated_at": "2026-11-17T08:12:47Z",
   "total": {
     "generated": 8,
     "rejected": 0,
-    "cases": 42,
+    "cases": 41,
     "llm_calls": 8,
-    "avg_trust_score": 85.12,
-    "avg_assertions_per_case": 1.21,
-    "cost_total": 0.024575,
+    "avg_trust_score": 85.24,
+    "avg_assertions_per_case": 1.17,
+    "cost_total": 0.022923,
     "transient_retries": 0,
     "case_type_distribution": {
-      "positive": 42
+      "positive": 30,
+      "anonymous": 6,
+      "invalid_token": 4,
+      "missing_resource": 1
     }
   },
   "known_gaps": [
@@ -23,16 +26,16 @@
     "booking_list_tickets": {
       "generated": 1,
       "rejected": 0,
-      "cases": 5,
-      "avg_trust_score": 82.0,
+      "cases": 7,
+      "avg_trust_score": 84.29,
       "avg_assertions_per_case": 1.0,
       "transient_retries": 0
     },
     "booking_create_order": {
       "generated": 1,
       "rejected": 0,
-      "cases": 6,
-      "avg_trust_score": 81.67,
+      "cases": 5,
+      "avg_trust_score": 84.0,
       "avg_assertions_per_case": 1.0,
       "transient_retries": 0
     },
@@ -40,7 +43,7 @@
       "generated": 1,
       "rejected": 0,
       "cases": 5,
-      "avg_trust_score": 84.0,
+      "avg_trust_score": 88.0,
       "avg_assertions_per_case": 1.0,
       "transient_retries": 0
     },
@@ -63,8 +66,8 @@
     "booking_clear_cart_delete": {
       "generated": 1,
       "rejected": 0,
-      "cases": 2,
-      "avg_trust_score": 80.0,
+      "cases": 3,
+      "avg_trust_score": 76.67,
       "avg_assertions_per_case": 1.0,
       "transient_retries": 0
     },
@@ -79,9 +82,9 @@
     "synthetic_enum_body": {
       "generated": 1,
       "rejected": 0,
-      "cases": 8,
-      "avg_trust_score": 96.88,
-      "avg_assertions_per_case": 2.12,
+      "cases": 5,
+      "avg_trust_score": 99.0,
+      "avg_assertions_per_case": 2.4,
       "transient_retries": 0
     }
   }

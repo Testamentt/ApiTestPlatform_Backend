@@ -49,6 +49,11 @@ class ParsedOperation:
     request_body: dict | None
     responses: dict
     contract: dict
+    # 鉴权声明：供 Prompt 生成侧判断该不该产 anonymous/invalid_token 用例，以及校验侧做自洽检查。
+    # why 不进 _hash_op：它与 method/path/response_schemas 同类——只给校验与生成用，
+    # 进了指纹会让「文档补了 security 声明」被 impact diff 误判成 breaking 变更。
+    requires_auth: bool = False
+    auth_schemes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -75,6 +80,8 @@ def parse_openapi(document: dict) -> ParsedApi:
     components = document.get("components") or {}
     schemas = components.get("schemas") or {}
     param_components = components.get("parameters") or {}
+    # 文档级鉴权声明：OpenAPI 3 语义下它套用到所有未显式声明 security 的 operation
+    doc_security = document.get("security")
     warnings: list[str] = []
     operations: list[ParsedOperation] = []
 
@@ -85,7 +92,9 @@ def parse_openapi(document: dict) -> ParsedApi:
             if method.lower() not in _METHODS or not isinstance(op, dict):
                 continue
             operations.append(
-                _extract_operation(path, method.upper(), op, schemas, param_components, warnings)
+                _extract_operation(
+                    path, method.upper(), op, schemas, param_components, warnings, doc_security
+                )
             )
 
     if not operations:
@@ -104,7 +113,13 @@ def parse_openapi(document: dict) -> ParsedApi:
 
 
 def _extract_operation(
-    path: str, method: str, op: dict, schemas: dict, param_components: dict, warnings: list[str]
+    path: str,
+    method: str,
+    op: dict,
+    schemas: dict,
+    param_components: dict,
+    warnings: list[str],
+    doc_security: object = None,
 ) -> ParsedOperation:
     """单个 operation 提取：operationId（缺失自动生成+归一化）+ 参数/请求体/响应（$ref 展开）+ contract。"""
     operation_id = op.get("operationId") or _autogen_operation_id(method, path)
@@ -131,6 +146,7 @@ def _extract_operation(
             if isinstance(rc.get("schema"), dict):
                 resp_schema = _resolve_schema(rc["schema"], schemas, set(), warnings)
         responses[str(code)] = {"schema": resp_schema}
+    requires_auth, auth_schemes = _resolve_auth(op, path, doc_security)
     return ParsedOperation(
         operation_id=operation_id,
         method=method,
@@ -138,8 +154,64 @@ def _extract_operation(
         parameters=parameters,
         request_body=request_body,
         responses=responses,
-        contract=_extract_contract(parameters, request_body, responses, method=method, path=path),
+        contract=_extract_contract(
+            parameters,
+            request_body,
+            responses,
+            method=method,
+            path=path,
+            requires_auth=requires_auth,
+        ),
+        requires_auth=requires_auth,
+        auth_schemes=auth_schemes,
     )
+
+
+# 语义上「不应该要鉴权」的端点路径特征。why 需要这条启发式：文档常把鉴权写成
+# 文档级 security（如 bookingapi 的 `security: [{Bearer: []}]`），而登录/注册这类
+# 接口只能在**没有 token 的前提下**调用——它们没写 per-op `security: []`，按 OpenAPI
+# 语义会继承文档级声明，被判成「需要鉴权」。实测 bookingapi 的 `/admin/login`、
+# `/user/login`、`/user/register` 都是这种形态，而执行层 conftest 正是裸调
+# `/admin/login` 拿 token 的。
+# 这是对「文档没写全」的兜底，不是 OpenAPI 标准实现——若文档显式写了 per-op security，
+# 一律以文档为准（见 _resolve_auth 的第 1 步）。
+# why 名单里没有 logout：登出必须带凭证才能识别是哪个会话，无 token 的登出没有意义。
+# 初版按「登出不需要登录态」的错觉把它加了进去，实测 bookingapi 的 `POST /user/logout`
+# 因此被误判为公开端点——判定名单要以真实语义为准，不能靠词形联想。
+_PUBLIC_PATH_HINTS = (
+    "login",
+    "signin",
+    "register",
+    "signup",
+    "refresh",
+    "captcha",
+    "public",
+)
+
+
+def _resolve_auth(op: dict, path: str, doc_security: object) -> tuple[bool, list[str]]:
+    """判定该 operation 是否需要鉴权，返回 (requires_auth, scheme 名列表)。
+
+    覆盖顺序按 OpenAPI 3 语义：
+    1. per-op `security` 存在即以它为准（显式 `[]` = 该接口不需要鉴权，是最强的声明）
+    2. 否则继承文档级 `security`
+    3. 都没有 → 不需要鉴权
+
+    在第 2 步命中文档级声明时，再用路径特征做一次兜底：登录/注册类端点即便被文档级
+    声明覆盖，也判为不需要鉴权（否则会产「登录接口应返回 401」这类错用例）。
+    """
+    raw = op.get("security", doc_security)
+    if not isinstance(raw, list):
+        return False, []
+    declared = [req for req in raw if isinstance(req, dict)]
+    if not declared:
+        # 显式 [] 或畸形声明：都归为「不需要鉴权」。畸形不抛错，宽容解析是既有口径。
+        return False, []
+    schemes = sorted({str(name) for req in declared for name in req})
+    if "security" not in op and any(hint in path.lower() for hint in _PUBLIC_PATH_HINTS):
+        # 仅对「继承文档级」的情形生效；显式 per-op 声明不走这条
+        return False, schemes
+    return True, schemes
 
 
 def _resolve_parameter(p, schemas: dict, param_components: dict, warnings: list[str]) -> dict:
@@ -293,6 +365,7 @@ def _extract_contract(
     *,
     method: str = "",
     path: str = "",
+    requires_auth: bool | None = None,
 ) -> dict:
     """请求侧契约：required 集合 + 字段级 type/enum 签名——breaking 联合判定的输入。
     额外记录响应状态码集合：200→202 等状态码变化会让下游按旧码断言静默失败，须纳入 breaking。
@@ -323,6 +396,11 @@ def _extract_contract(
         contract["method"] = method
     if path:
         contract["path"] = path
+    if requires_auth is not None:
+        # why 进快照：confirm 链路拿不到 document，只能靠 api_definitions 里的这份扁平化
+        # 契约反查——生成侧与确认侧必须能用同一把尺子做鉴权自洽检查。
+        # why 不影响 hash：_hash_op 只读 _build_request_core / _build_response_core。
+        contract["requires_auth"] = requires_auth
     return contract
 
 

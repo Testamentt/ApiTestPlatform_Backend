@@ -29,6 +29,9 @@ PENALTY_AUTH_CASE_WARN = 10
 # 负向用例请求体不完整是预期行为（校验器降级放行），但降级不等于无代价：
 # 不扣分的话「body 缺一半必填的 400 用例」与完整正向用例同分，审核队列失去排序依据。
 PENALTY_BODY_SHAPE_WARN = 5
+# 「接口本来不需要鉴权却标了 anonymous」——与 PENALTY_AUTH_CASE_WARN 是同一类错误的
+# 两头（一头是带凭证却期望 401，一头是不带凭证却期望 401），权重保持一致便于横向比较。
+PENALTY_PUBLIC_OP_AUTH_CASE = 10
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,14 @@ def score_case(
             QualityFlag(
                 "负向用例的请求体与 schema 不符（缺必填/多余字段）", PENALTY_BODY_SHAPE_WARN
             )
+        )
+
+    # 鉴权自洽的另一方向：接口不需要鉴权，用例却标了 anonymous/invalid_token。
+    # 与 auth_case_expects_success 同权重——两条都是「前置条件与接口事实不符」。
+    public_op_warns = [v for v in violations if v.rule == "auth_case_on_public_op"]
+    if public_op_warns:
+        flags.append(
+            QualityFlag("接口不需要鉴权，用例却按未鉴权/无效凭证设计", PENALTY_PUBLIC_OP_AUTH_CASE)
         )
 
     # why：只有接口声明了可枚举的响应字段时才要求字段层断言——216 个 op 的 200 响应是

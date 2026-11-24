@@ -56,6 +56,11 @@ class CaseContract(Protocol):
     def body_required(self) -> set[str]: ...
 
     @property
+    def requires_auth(self) -> bool | None:
+        """该接口是否需要鉴权；None = 契约里没有这个信息（旧快照 / 手工用例）。"""
+        ...
+
+    @property
     def response_codes(self) -> set[str]: ...
 
     def response_schema(self, status_code: int) -> dict | None:
@@ -74,6 +79,10 @@ class OperationContract:
     body_required: set[str]
     response_codes: set[str]
     _responses: dict
+    # 该 operation 是否需要鉴权（来自 OpenAPI security 声明）。
+    # None 表示契约没带这个信息（旧快照 / 手工用例）——此时鉴权自洽规则不判，
+    # 与既有「判不了就不判」的降级口径一致。
+    requires_auth: bool | None = None
 
     def response_schema(self, status_code: int) -> dict | None:
         entry = self._responses.get(str(status_code)) or {}
@@ -94,6 +103,7 @@ def contract_from_operation(op: ParsedOperation) -> OperationContract:
         body_required=set(schema.get("required") or []),
         response_codes=set(op.responses),
         _responses=op.responses,
+        requires_auth=op.requires_auth,
     )
 
 
@@ -113,6 +123,8 @@ class SnapshotContract:
     body_required: set[str]
     response_codes: set[str]
     _response_schemas: dict
+    # 同 OperationContract.requires_auth：缺这个键的旧快照给出 None，规则不判
+    requires_auth: bool | None = None
 
     def response_schema(self, status_code: int) -> dict | None:
         schema = self._response_schemas.get(str(status_code))
@@ -154,6 +166,8 @@ def contract_from_snapshot(contract: dict) -> SnapshotContract | None:
         body_required=set(contract.get("required") or []),
         response_codes={str(c) for c in (contract.get("response_status_codes") or [])},
         _response_schemas=contract.get("response_schemas") or {},
+        # 旧快照没有这个键 → None → 鉴权自洽规则跳过，不误判历史数据
+        requires_auth=contract.get("requires_auth"),
     )
 
 
@@ -389,6 +403,28 @@ def validate_case(case, contract: CaseContract) -> list[Violation]:
                 level="warn",
                 detail=f"case_type=positive 会带有效 token，"
                 f"expected_status={case.expected_status} 可能永远拿不到（应改用 anonymous/invalid_token）",
+            )
+        )
+
+    # 规则 8：鉴权前置条件必须与接口的鉴权声明自洽（warn）。
+    #
+    # why 需要它：规则 7 只查「case_type 与期望码」自洽，查不出「这个接口本来就不需要
+    # 鉴权，却标了 anonymous」。文档声明 requires_auth=false（或压根没声明 security）时，
+    # 一条 anonymous 用例打过去拿到的是正常响应而不是 401，断言必然落空——它与
+    # positive+401 是同一类错误，只是错在另一头。
+    #
+    # why 只 warn：requires_auth 的判定含一条路径启发式（登录/注册类端点即便被文档级
+    # security 覆盖也判为公开），启发式可能把「确实需要鉴权」的端点判成公开。此时把用例
+    # 拒掉就是误杀，降分留痕、交人工判断才是安全的一侧。
+    # why requires_auth is None 时跳过：旧快照 / 手工用例没有这个信号，判不了就不判。
+    requires_auth = getattr(contract, "requires_auth", None)
+    if requires_auth is False and case_type in (CaseType.ANONYMOUS, CaseType.INVALID_TOKEN):
+        violations.append(
+            Violation(
+                rule="auth_case_on_public_op",
+                level="warn",
+                detail=f"接口未声明需要鉴权（requires_auth=false），"
+                f"但用例标了 case_type={case_type}——该请求会照常成功，期望的 4xx 拿不到",
             )
         )
 

@@ -17,8 +17,10 @@
         "scheme": "bearer"
       },
       "operations_with_own_security": 0,
-      "parser_exposes_security": false,
-      "note": "ParsedOperation 没有 security 字段（parse_openapi 不提取鉴权信息），故 case_type 只能由 prompt 规则与人工/LLM 判断给出——这不是缺陷，是当前设计边界。"
+      "parser_exposes_security": true,
+      "public_paths": ["/admin/login", "/user/login", "/user/register"],
+      "operations_requiring_auth": 93,
+      "note": "parse_openapi 已提取文档级 security，并给登录/注册类端点做路径兜底（它们必须能在无凭证时调用），requires_auth 同时进 ParsedOperation 与契约快照；生成侧据此产 anonymous/invalid_token 用例。旧口径「parser 不暴露鉴权信息、case_type 只能靠猜」已作废。logout 不在兜底名单内——登出必须带凭证才能识别会话。"
     }
   }
 }

@@ -203,6 +203,10 @@ def _operation_to_json(op: ParsedOperation) -> str:
         "path": _CONTROL_CHARS_RE.sub("", op.path),
         "parameters": params,
         "request_body": body,
+        # why 明说不含糊：模型原本没有任何鉴权信号，只能默认「都要 token」，
+        # 于是实测 42 条用例 100% 标成 positive——case_type 三态的能力因此空转。
+        # 这里只给一个布尔值，不给 scheme 细节（对模型只需知道「该不该带凭证」）。
+        "requires_auth": op.requires_auth,
         "responses": {code: _strip_doc_fields(r.get("schema")) for code, r in op.responses.items()},
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -556,6 +560,12 @@ def _run_generation(session_factory, task_id: int, *, llm: LlmClient | None = No
                     params=_sanitize_llm_field(c.params or None, counter=redactions),
                     body=_sanitize_llm_field(c.body, counter=redactions),
                     expected_status=c.expected_status,
+                    # why：必须显式传 case_type。少了这一行，LLM 产出的 anonymous /
+                    # invalid_token 会被列的 server_default('positive') 覆盖——能力做了、
+                    # prompt 也要求了，却在落库这一步被静默降级成 positive。
+                    # 这是评估集的 case_type 分布实测出来的：直接调 LLM 拿得到三种类型，
+                    # 走完整服务链路落库后 100% 变 positive。
+                    case_type=c.case_type,
                     # why：AssertionItem → dict 落 JSON 列；value 仍过 LLM 清洗（防存储注入），
                     # path/op 已被 schema 白名单约束无需清洗
                     assertions=[

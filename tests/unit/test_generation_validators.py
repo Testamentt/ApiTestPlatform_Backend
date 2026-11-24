@@ -10,6 +10,7 @@ from app.services.generation_validators import (
     _assertion_target,
     _under_opaque,
     contract_from_operation,
+    contract_from_snapshot,
     has_error,
     path_matches,
     schema_leaves,
@@ -26,8 +27,14 @@ def _op(
     parameters=None,
     request_body=None,
     responses=None,
+    requires_auth=False,
 ):
-    """构造单个 operation 的 ParsedOperation（走真实解析器，不手搓 dataclass）。"""
+    """构造单个 operation 的 ParsedOperation（走真实解析器，不手搓 dataclass）。
+
+    requires_auth 默认 False：多数用例测的是 method/path/body 这些与鉴权无关的规则，
+    显式给一个确定值，避免新加的鉴权自洽规则（auth_case_on_public_op）混进断言。
+    要测鉴权相关的组合时显式传 True。
+    """
     op: dict = {
         "operationId": operation_id,
         "responses": responses or {"200": {"description": "ok"}},
@@ -37,6 +44,10 @@ def _op(
     if request_body is not None:
         op["requestBody"] = request_body
     doc = {"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {path: {}}}
+    if requires_auth:
+        # 走 per-op security：比文档级更明确，也让「显式声明优先」这条语义顺带被覆盖
+        op["security"] = [{"Bearer": []}]
+        doc["components"] = {"securitySchemes": {"Bearer": {"type": "http", "scheme": "bearer"}}}
     doc["paths"][path][method.lower()] = op
     return parse_openapi(doc).operations[0]
 
@@ -381,8 +392,12 @@ def test_anonymous_case_expecting_success_is_error():
 
 def test_invalid_token_case_expecting_success_is_error():
     # 声明 2xx 才能让本规则单独被观察到（否则 expected_status_undeclared 会同时出现）
+    # requires_auth=True：invalid_token 只在需要鉴权的接口上才有意义
     contract = contract_from_operation(
-        _op(responses={"200": {"description": "ok"}, "201": {"description": "created"}})
+        _op(
+            responses={"200": {"description": "ok"}, "201": {"description": "created"}},
+            requires_auth=True,
+        )
     )
     case = _case(case_type="invalid_token", expected_status=201)
     violations = validate_case(case, contract)
@@ -392,7 +407,9 @@ def test_invalid_token_case_expecting_success_is_error():
 
 def test_anonymous_case_expecting_4xx_is_clean():
     """正确的组合必须完全放行——这是修复不可证伪用例的正解。"""
-    contract = contract_from_operation(_op(responses={"200": {"description": "ok"}}))
+    contract = contract_from_operation(
+        _op(responses={"200": {"description": "ok"}}, requires_auth=True)
+    )
     assert validate_case(_case(case_type="anonymous", expected_status=401), contract) == []
     assert validate_case(_case(case_type="invalid_token", expected_status=403), contract) == []
     assert validate_case(_case(case_type="anonymous", expected_status=404), contract) == []
@@ -564,3 +581,57 @@ def test_path_matches_direct():
 def test_path_matches_real_erp_shapes(case_path, op_path):
     """真实 ERP 文档里仅有的 4 个带路径参数的 op，规格必须支持。"""
     assert path_matches(case_path, op_path)
+
+
+# ---------- 规则 8：鉴权前置条件与接口声明自洽 ----------
+
+
+def test_anonymous_on_public_op_is_warn():
+    """接口不需要鉴权却标 anonymous：请求会照常成功，期望的 4xx 拿不到。
+
+    它与「带凭证却期望 401」是同一类错误的两头，故也扣分、也不拒。
+    """
+    contract = contract_from_operation(_op(responses={"200": {"description": "ok"}}))
+    violations = validate_case(_case(case_type="anonymous", expected_status=401), contract)
+    rules = [(v.rule, v.level) for v in violations]
+    assert ("auth_case_on_public_op", "warn") in rules
+    assert not has_error(violations)
+
+
+def test_anonymous_on_auth_op_is_clean():
+    """对照：接口确实需要鉴权时，anonymous 是正解，不得出现该规则。"""
+    contract = contract_from_operation(
+        _op(responses={"200": {"description": "ok"}}, requires_auth=True)
+    )
+    rules = [
+        v.rule for v in validate_case(_case(case_type="anonymous", expected_status=401), contract)
+    ]
+    assert "auth_case_on_public_op" not in rules
+
+
+def test_positive_case_never_triggers_public_op_rule():
+    """positive 用例与鉴权声明无关（它总是带有效凭证），不该被这条规则波及。"""
+    contract = contract_from_operation(_op(responses={"200": {"description": "ok"}}))
+    rules = [
+        v.rule for v in validate_case(_case(case_type="positive", expected_status=200), contract)
+    ]
+    assert "auth_case_on_public_op" not in rules
+
+
+def test_snapshot_without_requires_auth_skips_rule():
+    """旧快照没有 requires_auth 键 → 判不了就不判，不能误伤历史数据。"""
+    snapshot = contract_from_snapshot(
+        {
+            "method": "GET",
+            "path": "/users",
+            "required": [],
+            "signature": {},
+            "response_status_codes": ["200"],
+            "response_schemas": {},
+        }
+    )
+    assert snapshot is not None and snapshot.requires_auth is None
+    rules = [
+        v.rule for v in validate_case(_case(case_type="anonymous", expected_status=401), snapshot)
+    ]
+    assert "auth_case_on_public_op" not in rules

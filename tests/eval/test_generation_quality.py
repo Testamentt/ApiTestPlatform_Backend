@@ -289,7 +289,7 @@ def _assert_aggregate_parser(parsed, document: dict, spec: dict) -> None:
         assert raw[name].get("type") == spec["security_scheme"]["type"]
         assert raw[name].get("scheme") == spec["security_scheme"]["scheme"]
     if "operations_with_own_security" in spec:
-        # 用原始文档判定：parser 不提取 security，不能拿 ParsedOperation 反证
+        # 用原始文档判定：per-op 声明数量是文档事实，不能拿 ParsedOperation 反证
         own = [
             f"{method.upper()} {path}"
             for path, item in (document.get("paths") or {}).items()
@@ -300,7 +300,24 @@ def _assert_aggregate_parser(parsed, document: dict, spec: dict) -> None:
         assert len(own) == spec["operations_with_own_security"], (
             f"以下 op 声明了自有 security: {own[:5]}"
         )
-    if spec.get("parser_exposes_security") is False:
+    # 鉴权口径：正向与反向都要断言，否则改了期望值却跳过分支，夹具会变成装饰
+    if spec.get("parser_exposes_security") is True:
+        op0 = parsed.operations[0]
+        assert hasattr(op0, "requires_auth"), "parser 应已提取鉴权声明，requires_auth 缺失"
+        assert op0.contract.get("requires_auth") is not None, (
+            "requires_auth 必须进契约快照，否则 confirm 链路做不了同一条自洽检查"
+        )
+        if "public_paths" in spec:
+            public = {op.path for op in parsed.operations if not op.requires_auth}
+            assert sorted(public) == sorted(spec["public_paths"]), (
+                f"判定为公开的端点与期望不符：实际 {sorted(public)}"
+            )
+        if "operations_requiring_auth" in spec:
+            n_auth = sum(1 for op in parsed.operations if op.requires_auth)
+            assert n_auth == spec["operations_requiring_auth"], (
+                f"需要鉴权的 operation 数 {n_auth} 与期望 {spec['operations_requiring_auth']} 不符"
+            )
+    elif spec.get("parser_exposes_security") is False:
         assert not hasattr(parsed.operations[0], "security"), (
             "ParsedOperation 新增了 security 字段：当前设计边界变了，请更新 fixture 与基线"
         )
@@ -668,9 +685,10 @@ def _baseline_record(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "case_type_distribution": case_type_distribution,
         },
         "known_gaps": [
-            "auth_case_type_no_signal: op_json 不含 security（parse_openapi 不提取鉴权信息，"
-            "bookingapi 只有文档级 [{Bearer:[]}]），模型无法判断该用 anonymous/invalid_token，"
-            "实测 case_type 100% positive——三态渲染的用例类型覆盖当前只能记录分布，不能作为通过判据",
+            "auth_path_heuristic: 登录/注册类端点靠路径特征 judged 为公开（文档没写 per-op "
+            "`security: []`，按 OpenAPI 语义会继承文档级声明）。这是对「文档没写全」的兜底，"
+            "不是标准实现——文档若把登录接口也正当地标了 security，无法从文档本身区分。",
+            "adoption_rate_source: 采纳率只反映人工 confirm 行为，不反映用例执行是否通过。",
         ],
         "fixtures": fixtures_payload,
     }
@@ -724,6 +742,17 @@ def test_baseline_is_complete_and_matches_current_prompt():
     distribution = total["case_type_distribution"]
     assert isinstance(distribution, dict) and distribution, "case_type 分布不能为空"
     assert set(distribution) <= {c.value for c in CaseType}
+    # 鉴权信号必须真的贯通到落库：baseline 里至少要出现一种非 positive 类型。
+    #
+    # why 用聚合判据而不是逐 fixture 强制：实测 41 条用例里非 positive 共 11 条，
+    # 均摊到每个 fixture 不到 1 条，逐 fixture 断言会让一次模型抖动就把整套判红。
+    # 而「一条都没有」是质变——它意味着 requires_auth 没进 prompt、或进了但没落库
+    # （后者真实发生过：建行时漏传 case_type，被列的 server_default 覆盖成 positive）。
+    auth_types = {"anonymous", "invalid_token"}
+    assert auth_types & set(distribution), (
+        f"case_type 分布里没有任何鉴权类用例（{distribution}）：requires_auth 信号可能"
+        f"没进 prompt，或进了但落库时丢了——检查 _operation_to_json 与 TestCase(case_type=...)"
+    )
     assert sum(distribution.values()) == total["cases"], "case_type 分布之和应等于用例总数"
     # 已知缺口必须显式记录：评估集允许存在缺口，但不允许「悄悄存在」
     assert baseline.get("known_gaps"), (
