@@ -85,7 +85,7 @@
 | hash_version | INTEGER | NOT NULL DEFAULT 2 | 哈希算法代际（config `swagger.hash_version`；2=sha256 指纹）；升级时旧快照不重建，diff 版本不一致时公共接口保守全标 changed（防跨算法指纹混比） |
 | operation_ids | JSON | NOT NULL | 血缘全集 `[operation_id, ...]` |
 | operation_hashes | JSON | NOT NULL | 分段 `{op_id: {"request": sha256, "response": sha256}}`（已从 MD5 换成 sha256，防恶意碰撞）；response 含状态码指纹（200→202 必命中） |
-| operation_contracts | JSON | NOT NULL | `{op_id: {"required": [...], "signature": {field_path: {"type","enum"}}, "response_status_codes": [...]}}`，breaking 联合判定输入（含响应状态码集合，200→202 变化可判 breaking） |
+| operation_contracts | JSON | NOT NULL | `{op_id: {"required": [...], "signature": {field_path: {"type","enum"}}, "response_status_codes": [...], "method", "path", "response_schemas", "requires_auth"}}`，breaking 联合判定输入（含响应状态码集合，200→202 变化可判 breaking）；后四个键不参与 hash，供 confirm 侧语义校验与鉴权自洽检查反查 |
 | created_at / updated_at | DATETIME | TimestampMixin | |
 
 索引：`UNIQUE(version)`。

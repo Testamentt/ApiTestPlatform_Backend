@@ -87,6 +87,22 @@ prompts/v1/user.md        # {operation_json} {boundary_rules} {json_schema} 占�
 | body 顶层 key 在 schema 里 | error（拒），**仅当 properties 可枚举** | 41/96 个 op 声明请求体，其中 40 个 `properties` 可枚举；1 个 `$ref` 解析后仍不可枚举 → 降 warn |
 | expected_status 在声明码里 | warn（降分） | 文档未声明任何 4xx 时不扣分（4xx 用例是 prompt 要求产出的） |
 | 断言字段在响应 schema 里 | warn（降分），**opaque 节点下放行** | bookingAPI 的响应 content 类型是 `*/*`（Spring 导出），parser 只认 `application/json` → 96/96 个 op 的响应 schema 不可判，断言字段校验一律放行；历史 jshERP 文档则是 106 个 op 的 `200.data` 为裸 `object` |
+| 鉴权前置条件与接口声明自洽 | warn（降分） | `requires_auth`：接口声明不需要鉴权却标 `anonymous`/`invalid_token` 时该请求会照常成功，期望的 4xx 拿不到。`requires_auth is None`（旧快照 / 手工用例）时跳过不判 |
+
+### 鉴权信号：`requires_auth` 如何流到生成侧
+
+`case_type` 的四态渲染（positive / anonymous / invalid_token / missing_resource）只在模型**知道该不该带凭证**时才有意义。此前 prompt 里没有任何鉴权信号，实测 42 条用例 100% 标 `positive`——三态能力空转。
+
+现在链路是（`parse_openapi` → prompt → 落库）：
+
+1. **提取**：`parse_openapi` 读文档级 `security` 与 `components.securitySchemes`，按 OpenAPI 3 语义判定——per-op `security` 优先（显式 `[]` = 不需要鉴权，最强声明），否则继承文档级，都没有则不需要鉴权。结果落 `ParsedOperation.requires_auth` / `auth_schemes`，并写进契约快照（confirm 链路要用同一把尺子）。
+2. **不进 hash**：`requires_auth` 与 `method`/`path`/`response_schemas` 同类——只供生成与校验用。若进指纹，「文档补了鉴权声明」会被影响分析判成 breaking 变更。
+3. **注入 prompt**：`_operation_to_json` 输出 `"requires_auth": true|false`；prompt 规则 2 据此要求 `true` 必产 1 条 `anonymous`、`false` 不得产。
+4. **落库**：`TestCase(case_type=c.case_type)` 显式写入。**这一步漏过**——初版建行时没传该参数，被列的 `server_default('positive')` 覆盖，表现为「直调 LLM 能拿到三种类型，走完整服务链路落库后 100% 变 positive」。评估集的 `case_type_distribution` 把它照了出来。
+
+**路径启发式与其边界**：文档常不写 per-op `security: []`，登录/注册类端点会继承文档级声明而被判成「需要鉴权」，与事实相反（执行层 conftest 正是裸调 `POST /admin/login` 拿 token 的）。因此对「继承文档级声明」的情形加了路径兜底（`login` / `signin` / `register` / `signup` / `refresh` / `captcha` / `public` 判为公开）。**这是对文档没写全的兜底，不是标准实现**：若文档显式声明了 per-op security，一律以文档为准；文档若把登录接口也正当地标了 security，无法从文档本身区分。名单里刻意不含 `logout`——登出必须带凭证才能识别会话，无 token 的登出没有意义。
+
+实测效果（`pytest -m eval` 真实运行）：`case_type` 分布由 100% positive 变为 `positive 30 / anonymous 6 / invalid_token 4 / missing_resource 1`，平均 trust_score 85.24（改动前 85.0，未如预期下降——鉴权用例落在确实需要鉴权的接口上，不触发扣分）。
 
 `error` 级违规进 `result_summary.rejected_detail[].violations`（含 `rule`/`level`/`detail`），前端展示明细；`warn` 级只降分并写 `quality_flags`。
 

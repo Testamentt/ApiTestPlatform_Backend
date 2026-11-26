@@ -180,7 +180,7 @@ scan_stale_tasks():
 
 业务用例的生成、执行与造数据优先用普通用户账号走 `/user/login`（与真实用户链路一致）；面向管理端的接口用 `admin` 走 `/admin/login`。
 
-执行层按用例的 **`case_type`** 决定请求头：`positive` 注入同一个有效 token，`anonymous` 不带鉴权头，`invalid_token` 带非法值，`missing_resource` 同 positive 但 path 用不存在的主键。因此在 `auth_enabled=true` 下，「鉴权异常 / 资源不存在」类用例**可以**被证伪（2026-11-17 之前不能：当时渲染层对每条用例注入同一个有效 token，401/403 用例与 200 用例渲染出逐字节相同的请求）。仍未覆盖的是「错误 scope / 过期 token」这类更细的前置条件——它们需要 `headers` 列配合，而该列只放行「一个鉴权头 + 占位符值」，暂不表达真实凭据。
+执行层按用例的 **`case_type`** 决定请求头：`positive` 注入同一个有效 token，`anonymous` 不带鉴权头，`invalid_token` 带非法值，`missing_resource` 同 positive 但 path 用不存在的主键。因此在 `auth_enabled=true` 下，「鉴权异常 / 资源不存在」类用例**可以**被证伪（2026-11-17 之前不能：当时渲染层对每条用例注入同一个有效 token，401/403 用例与 200 用例渲染出逐字节相同的请求）。仍未覆盖的是「错误 scope / 过期 token」这类更细的前置条件——它们需要 `headers` 列配合，而该列只放行「一个鉴权头 + 占位符值」，暂不表达真实凭据。AI 生成侧也已能产出这些类型：`parse_openapi` 提取接口的鉴权声明（`requires_auth`）并注入 prompt，实测评估集里 `case_type` 不再是清一色 positive——细节见 [ai-generation.md](ai-generation.md) §6。
 
 ## 9. 验收指标
 

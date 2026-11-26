@@ -38,7 +38,7 @@
 | 2026-08-12 · 全量代码审查 | 完成 | 命令白名单前缀匹配 / 报告转义 / 僵尸扫描覆盖生成任务 / 失败任务可重试 / 执行超时生效 | 审查项逐条修复 + 门禁全绿 |
 | 2026-10-08 · 全量审查与加固 | 完成 | 并发 500 / 假成功 / Worker 日志断环 / 报告鉴权 / 用例更新闸 / 排队孤儿回收 + 取消重试 / 任务内超时 | 真机三阶段验收通过（计数以 CI 为准） |
 | 2026-11-11 至 11-12 · 测试报告标准化与 Jenkins 集成 | 完成 | 两仓库 CI 产出并发布 JUnit / coverage / Allure 报告 + 参数化 `Jenkinsfile` + 执行器抽象（local/jenkins）+ Beat 周期回收 + 真实全链路 e2e | 真实 Jenkins build #7/#8 SUCCESS（368 passed / 4 deselected），Allure 页 200，平台冒烟回读 40,182 字节制品 |
-| 2026-11-17 · 用例前置条件与生成度量 | 完成 | `case_type` 四态渲染 + 两列与三列两次迁移 + 生成度量（采纳率/编辑率/`partial`）+ `tests/eval/` 质量评估集 + 依赖锁五项门禁 | `pytest` 559 passed / 33 deselected；`-m eval` 有 key 29 passed、无 key 20 passed / 9 skipped；`check_lock` 5/5、四道门禁全绿 |
+| 2026-11-17 · 用例前置条件与生成度量 | 完成 | `case_type` 四态渲染 + 两列与三列两次迁移 + 生成度量（采纳率/编辑率/`partial`）+ `tests/eval/` 质量评估集 + `requires_auth` 贯通生成链路（`parse_openapi` 提取鉴权声明 → prompt → 落库）+ 依赖锁五项门禁 | `pytest` 568 passed / 33 deselected；覆盖率 93.39% / 核心 93.78%；`-m eval` 有 key 29 passed、`case_type` 分布 positive 30 / anonymous 6 / invalid_token 4 / missing_resource 1 / 9 skipped；`check_lock` 5/5、四道门禁全绿 |
 
 ## 4. 演示路径
 
