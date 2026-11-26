@@ -20,7 +20,8 @@
     }
   },
   "known_gaps": [
-    "auth_case_type_no_signal: op_json 不含 security（parse_openapi 不提取鉴权信息，bookingapi 只有文档级 [{Bearer:[]}]），模型无法判断该用 anonymous/invalid_token，实测 case_type 100% positive——三态渲染的用例类型覆盖当前只能记录分布，不能作为通过判据"
+    "auth_path_heuristic: 登录/注册类端点靠路径特征判为公开（文档没写 per-op `security: []`，按 OpenAPI 语义会继承文档级声明）。这是对「文档没写全」的兜底，不是标准实现——文档若把登录接口也正当地标了 security，无法从文档本身区分。",
+    "adoption_rate_source: 采纳率只反映人工 confirm 行为，不反映用例执行是否通过。"
   ],
   "fixtures": {
     "booking_list_tickets": {

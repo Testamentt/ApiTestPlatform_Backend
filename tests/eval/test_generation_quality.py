@@ -56,6 +56,19 @@ EVAL_DIR = Path(__file__).resolve().parent
 BASELINE_PATH = EVAL_DIR / "baseline.json"
 FIXTURES_DIR = EVAL_DIR / "fixtures"
 
+# 当前已知缺口：唯一事实源。
+#
+# why 抽成模块常量而不是直接写字面量进记录器：初版把这两条只写在记录器里，
+# baseline.json 里却还是上一批的旧字符串——因为「改记录器」和「重生成基线」是两个动作，
+# 中间态就产生了不一致，而自检当时只校验「非空」。抽常量后，记录器与自检用同一份，
+# 漂移会在自检里直接报红。
+KNOWN_GAPS = [
+    "auth_path_heuristic: 登录/注册类端点靠路径特征判为公开（文档没写 per-op "
+    "`security: []`，按 OpenAPI 语义会继承文档级声明）。这是对「文档没写全」的兜底，"
+    "不是标准实现——文档若把登录接口也正当地标了 security，无法从文档本身区分。",
+    "adoption_rate_source: 采纳率只反映人工 confirm 行为，不反映用例执行是否通过。",
+]
+
 FIXTURES = load_fixtures()
 LIVE_FIXTURES = [f for f in FIXTURES if f["mode"] == "live"]
 OFFLINE_FIXTURES = [f for f in FIXTURES if f["mode"] != "live"]
@@ -684,12 +697,7 @@ def _baseline_record(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "transient_retries": sum(r.get("transient_retries", 0) for r in results.values()),
             "case_type_distribution": case_type_distribution,
         },
-        "known_gaps": [
-            "auth_path_heuristic: 登录/注册类端点靠路径特征 judged 为公开（文档没写 per-op "
-            "`security: []`，按 OpenAPI 语义会继承文档级声明）。这是对「文档没写全」的兜底，"
-            "不是标准实现——文档若把登录接口也正当地标了 security，无法从文档本身区分。",
-            "adoption_rate_source: 采纳率只反映人工 confirm 行为，不反映用例执行是否通过。",
-        ],
+        "known_gaps": list(KNOWN_GAPS),
         "fixtures": fixtures_payload,
     }
 
@@ -754,9 +762,15 @@ def test_baseline_is_complete_and_matches_current_prompt():
         f"没进 prompt，或进了但落库时丢了——检查 _operation_to_json 与 TestCase(case_type=...)"
     )
     assert sum(distribution.values()) == total["cases"], "case_type 分布之和应等于用例总数"
-    # 已知缺口必须显式记录：评估集允许存在缺口，但不允许「悄悄存在」
+    # 已知缺口必须显式记录：评估集允许存在缺口，但不允许「悄悄存在」。
+    # 内容也要比对，不能只判非空——「改记录器但没重生成基线」会在中间态留下旧的缺口清单，
+    # 而只判非空的断言对这种漂移完全无感。
     assert baseline.get("known_gaps"), (
         "baseline 必须记录当前已知缺口，否则后人无法判断阈值为何这么松"
+    )
+    assert baseline["known_gaps"] == KNOWN_GAPS, (
+        "baseline 的 known_gaps 与 KNOWN_GAPS 不一致：改了缺口清单就要重生成基线"
+        f"（或反之）\n基线: {baseline['known_gaps']}\n代码: {KNOWN_GAPS}"
     )
 
     assert set(baseline["fixtures"]) == {f["name"] for f in LIVE_FIXTURES}, (
