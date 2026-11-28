@@ -246,6 +246,7 @@ def test_gate_source_needs_no_own_exemption():
     offenders = {p.where for r in results for p in r.problems if p.code == "E4"}
     assert "scripts/encoding_check.py" not in offenders
 
+
 # ------------------------------------------------- 生成物排除（收件集合口径）
 
 
