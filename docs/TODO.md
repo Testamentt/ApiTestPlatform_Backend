@@ -59,6 +59,8 @@
 - [x] 基础鉴权（Bearer Token，值在配置中；401/403 区分，health 免鉴权，/docs 开关）
 - [x] Vue 前端 4 页（仪表盘/用例管理/任务执行/AI 生成）+ 41 单测 + 构建门禁（dev 走 Vite 代理）
 - [ ] （可选延后）PostgreSQL 迁移 / JWT 鉴权
+  - 现状（2026-12-07 核对）：**代码侧已完成**——JWT 验签在 `app/api/v1/deps.py:34`（HS256、算法白名单、强制 `exp`、可选 `iss`/`aud`，7 条专项测试 `tests/api/test_auth.py`）；PostgreSQL 支持在 `pyproject.toml` 的 `postgres` extra + `app/core/database.py` 的方言纯函数里，`pip install -e ".[postgres]"` 改 `database.url` 即可切。
+  - 仍缺的部分：JWT 只做验签、**不发令牌**（登录端点未做）；PostgreSQL 未做实机压测基线。故本项整体保持未勾选，但不再是「一项都没做」。
 - [x] 范围决策：不做自愈看板（与执行闭环、影响分析、AI 生成三个目标无关；失败定位已由任务状态机、`error_stage` 与任务报告承担；触发条件：出现跨任务聚合失败模式并驱动处置的真实需求时再评估）
 
 ## 2026-08-12 · 全量代码审查修复（已完成）
@@ -262,7 +264,13 @@
 
 ## 待提交 / 待跟进
 
-- [x] **2026-11-17 全量复跑口径（当前有效）**：`pytest` 568 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.39%** / 核心模块（services + utils）**93.78%**、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
+- [x] **2026-12-07 全量复跑口径（当前有效）**：`pytest` 593 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.82%**、核心模块 25 个文件逐文件全过 80、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
+- [x] **2026-12-07 审计修复批次（P0/P1 + 门禁加固）**：三项确认的确定性缺陷已修——
+  ① confirm 链路把必填 path/query 参数误当 body 必填字段（`_extract_contract` 现单独落 `body_required` 键）；
+  ② 影响分析的请求侧指纹不含 method/path（显式 `operationId` 的文档下，改动词/改路由被判「无变化」）；
+  ③ 前端 `GenerateSummary` 未消费后端已判好的 `partial` / `timed_out`，部分失败被渲染成绿色成功。
+  配套：`docs_enabled=false` 现同时关 `/openapi.json`；默认 token 加 CRITICAL 告警 + `security.allow_insecure_defaults` 严格模式；前端移除 `VITE_API_TOKEN` 回退并在构建期断言拦截；评估集离线用例（20 条）进 CI；覆盖率改逐文件门禁 + 阈值 60→88 + 前端新增 70% 门槛。新增 27 条测试（后端 19 / 前端 10，含 2 条反向守卫）。
+- [x] **2026-11-17 全量复跑口径（已被上一条取代，保留供回溯）**：`pytest` 568 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.39%** / 核心模块（services + utils）**93.78%**、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
 - [x] **2026-11-13 全量复跑口径（已被上一条取代，保留供回溯）**：`pytest -q` 506 passed / 4 deselected、覆盖率 93.63%、`ruff check` / `ruff format --check`、`scripts/doc_check.py`、`scripts/doc_hygiene.py` 全绿。上节记录里的 368 passed / 92.68% 是 2026-11-11 批次与 Jenkins build #7/#8 当时的实测值，不是同一时间点的口径。覆盖率随被测代码增长而变化，引用时以最新 CI 运行为准。
 - [x] **文档与门禁侧改动已提交**：`README.md`、`docs/` 十一篇、`scripts/doc_check.py`、`scripts/doc_hygiene.py`、`tests/unit/test_doc_hygiene.py`、`Jenkinsfile` 与 `ci.yml` 的门禁步骤、`.gitignore` 均已随 `7b07ca2`（编码与注释措辞统一、两项门禁接入）等提交入库；`docs/README.internal.md` 按设计被 `.gitignore` 忽略，不随提交。
 - [ ] **推送**：两个仓库本地领先远端，未执行 `git push`；推送属对外动作，需明确授权后执行。

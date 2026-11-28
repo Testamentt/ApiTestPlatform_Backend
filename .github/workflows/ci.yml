@@ -75,19 +75,32 @@ jobs:
           else
             echo "tests/eval 尚未合入，跳过（该目录落地后本步骤自动生效）"
           fi
+      - name: 评估集离线用例（parser 契约 / baseline 自检 / 空文档不调 LLM）
+        # why 这一条此前完全缺失：原来只有下面的「收集非空」守卫，等于只验证「有用例」，
+        # 不验证「用例还成立」。prompt 改坏、fixture 与 parser 漂移、baseline 过期
+        # 全都不会变红——AI 生成质量这条链路实际上处于无门禁状态。
+        # why 只跑 "eval and not slow"：20 条纯离线用例零外部依赖零成本；另 9 条要真 LLM，
+        # 塞进 PR 门禁会烧额度且受网络/配额影响时红时绿（那类红灯会训练人忽略红灯）。
+        run: pytest -o addopts= -q -m "eval and not slow"
       - name: 快速测试 + 全项目覆盖率（产出 JUnit / coverage / Allure 标准报告）
         # why：此前 CI 只有控制台文本，失败时只能翻日志找用例，PR/Checks 与 Jenkins 都无从发布结果；
         # junitxml + coverage xml + allure-results 是流水线消费的标准交换格式——报告要同时是「页面」和「制品」。
+        # why 额外产 coverage.json：逐文件门禁需要机器可读的分文件数据，xml 解析成本高且形状不稳定。
         run: |
           mkdir -p reports
           pytest --cov=app \
             --junitxml=reports/junit.xml \
             --alluredir=reports/allure-results --clean-alluredir \
             --cov-report=xml:reports/coverage.xml \
+            --cov-report=json:reports/coverage.json \
             --cov-report=html:reports/htmlcov \
             --cov-report=term-missing
-      - name: 核心模块覆盖率门槛（services+utils ≥80）
-        run: coverage report --include='app/services/*.py,app/utils/*.py' --fail-under=80
+      - name: 核心模块覆盖率逐文件门槛（services + utils，含子包 ≥80）
+        # why 不用 `coverage report --include=... --fail-under=80`：它的 fail_under 判的是
+        # **TOTAL**，实测该集合均值 93%，于是 dispatcher.py（72%）这类该盯的文件混在均值里
+        # 永远不红。而且 `app/services/*.py` 这个 glob 不含 `app/services/executors/`——
+        # local / jenkins 两个执行器恰好漏在门禁之外。脚本改按目录前缀递归，逐文件判定。
+        run: python scripts/check_core_coverage.py --json reports/coverage.json
       - name: 生成 Allure HTML 报告（Jenkins 侧同源，故 CI 也用同一 CLI）
         # why continue-on-error：Allure 只是展示层，报告生成失败不该把已通过的测试门禁判红；
         # 版本固定 2.32.0 与 Jenkins 全局工具一致，避免本地/CI 报告渲染差异。

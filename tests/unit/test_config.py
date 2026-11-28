@@ -17,13 +17,13 @@ def test_frontend_defaults():
 
 
 def test_swagger_hash_version_contract():
-    """默认契约：hash_version=2——指纹算法 md5→sha256 时按字段语义递增。
-
-    why：旧快照（1/md5）与新解析（2/sha256）diff 时 hash_version_equal=False →
-    公共接口保守全标 changed，防跨算法指纹混比（文档漂移审计 2026-09-03）。
+    """默认契约：hash_version=3。why 递增两次的语义：md5→sha256 是 2；
+    本次把 method/path 纳入请求侧指纹（修「改动词/改路由被判无变化」的漏报）是 3。
+    旧快照与新解析 diff 时 hash_version_equal=False → 公共接口保守全标 changed，
+    防跨算法指纹混比（文档漂移审计 2026-09-03）。
     """
     settings = get_settings()
-    assert settings.swagger.hash_version == 2
+    assert settings.swagger.hash_version == 3
 
 
 def test_env_override_security_token(monkeypatch):
@@ -162,3 +162,98 @@ def test_auth_defaults_target_booking_contract():
     assert execution.auth_token_header == "Authorization"
     assert execution.auth_token_prefix == "Bearer "
     assert execution.base_url.endswith(":8088/api")
+
+
+# ---------- 生产防呆：默认 token / docs 开关 ----------
+
+
+def test_assert_token_not_default_rejects_dev_token_in_strict_mode():
+    """严格模式下用公开的 dev 默认 token 必须拒绝启动。
+
+    why：`docker compose up` 与 settings.example.yaml 的默认值都是这个公开字符串，
+    落到对外环境等于给全网一个已知口令的后台。仅靠注释提醒已被多轮迭代证明无效。
+    """
+    import pytest
+    from app.core.config import assert_token_not_default, get_settings
+
+    settings = get_settings().model_copy(deep=True)
+    settings.security.allow_insecure_defaults = False
+    settings.security.api_token = "testplatform-dev-token"
+    with pytest.raises(Exception) as exc:
+        assert_token_not_default(settings)
+    assert "INSECURE_DEFAULT_TOKEN" in str(exc.value)
+
+
+def test_assert_token_not_default_permits_local_demo_by_default():
+    """默认（本地演示）允许默认 token——快速开始里的 uvicorn 直跑必须能起来。
+
+    why 需要这个开关：本机 settings.yaml 就是 debug:false + 默认 token，
+    若把它们绑在一起，clone 下来照文档跑会直接启动失败。
+    """
+    from app.core.config import assert_token_not_default, get_settings
+
+    settings = get_settings().model_copy(deep=True)
+    settings.security.allow_insecure_defaults = True
+    settings.security.api_token = "testplatform-dev-token"
+    assert_token_not_default(settings)  # 不抛即通过
+
+
+def test_assert_token_not_default_allows_overridden_token():
+    """严格模式下只要覆盖了 token 就合法。"""
+    from app.core.config import Settings, assert_token_not_default
+
+    settings = Settings()
+    settings.security.allow_insecure_defaults = False
+    settings.security.api_token = "a-real-strong-token"
+    assert_token_not_default(settings)
+
+
+def test_warn_default_token_emits_critical(caplog):
+    """检测到默认 token 必须打 CRITICAL——这条永远可见，不依赖严格模式。
+
+    why 用 CRITICAL：这是「任何拿到仓库的人都能调通你的接口」级别的事实，
+    埋在 INFO 里等于没有。
+    """
+    import logging
+
+    from app.core.config import get_settings, warn_default_token
+
+    settings = get_settings().model_copy(deep=True)
+    settings.security.api_token = "testplatform-dev-token"
+    logger = logging.getLogger("test.token.guard")
+    with caplog.at_level(logging.CRITICAL, logger=logger.name):
+        original = get_settings()
+        try:
+            warn_default_token(logger)
+        finally:
+            assert original is not None
+    assert any(r.levelno == logging.CRITICAL for r in caplog.records)
+
+
+def test_docs_disabled_closes_openapi_endpoint(monkeypatch):
+    """docs_enabled=false 必须同时关掉 /docs、/redoc 与 /openapi.json。
+
+    why 是安全回归用例：此前只关前两个，/openapi.json 仍匿名返回全部接口清单、
+    参数 schema 与鉴权方案——「以为关了其实没关」的假加固。
+    """
+    from app.main import create_app
+
+    monkeypatch.setenv("TESTPLATFORM_APP_DOCS_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        fresh = create_app()
+        assert fresh.docs_url is None
+        assert fresh.redoc_url is None
+        # 关键断言：只关 docs_url 不够，openapi_url 是独立的暴露面
+        assert fresh.openapi_url is None
+    finally:
+        get_settings.cache_clear()
+
+
+def test_docs_enabled_keeps_openapi_endpoint():
+    """反向守卫：默认（演示）形态下 /openapi.json 仍可用，别把开关修成永久关闭。"""
+    from app.main import create_app
+
+    fresh = create_app()
+    assert fresh.docs_url == "/docs"
+    assert fresh.openapi_url == "/openapi.json"

@@ -285,7 +285,7 @@ allure includeProperties: false, jdk: '', commandline: 'allure-cli', results: [[
 
 CI 侧的标准报告产物（两处同源）：`reports/junit.xml`（逐用例）、`reports/coverage.xml` 与 `reports/htmlcov`（覆盖率）、`reports/allure-results`（Allure 原始数据）。GitHub Actions 用 `EnricoMi/publish-unit-test-result-action` 发布逐用例结果、`upload-artifact` 归档 `reports/`（14 天）；Jenkins 用 `junit` / `recordCoverage` / `publishHTML` / `allure` / `archiveArtifacts`。两侧都带守卫（`hashFiles`、`fileExists`、`try/catch`）：收集期崩溃时不产 `junit.xml`，报告步骤不能把「测试失败」伪装成「报告发布失败」。
 
-仓库 `Jenkinsfile` 是项目 CI，与 GitHub Actions 等价：参数 `PYTHON_BIN` / `RUN_SLOW` / `RUN_DOCKER`，阶段按四组组织（准备环境 → 静态检查 + 文档门禁 → 测试与覆盖率 → 慢测试与镜像构建，末组是两个可选 stage）。覆盖率门槛与 CI 同源：`pyproject.toml` 的 `fail_under=60`，`services` + `utils` 核心模块单独 `--fail-under=80`。
+仓库 `Jenkinsfile` 是项目 CI，与 GitHub Actions 等价：参数 `PYTHON_BIN` / `RUN_SLOW` / `RUN_DOCKER`，阶段按五组组织（准备环境 → 静态检查 + 文档门禁 → 测试与覆盖率 → 慢测试 → 镜像构建，末两个各是一个可选 stage）。覆盖率门槛与 CI 同源：`pyproject.toml` 的 `fail_under=88`，`app/services/**` 与 `app/utils/**`（含 `executors/` 子包）由 `scripts/check_core_coverage.py` 逐文件判 ≥80。
 
 ## 12. 相关文档
 

@@ -31,8 +31,11 @@ services:
   api:
     build: .
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # why 只绑回环：默认 token 是仓库里公开的字符串，端口发布到 0.0.0.0 等于把
+    # 「已知口令的后台」挂到局域网/公网。要对外提供服务请自行改绑并同时覆盖
+    # TESTPLATFORM_SECURITY_API_TOKEN + 设 security.allow_insecure_defaults=false。
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment: &appenv
       # 容器内绝对路径，摆脱 CWD 依赖（config 默认 sqlite:///./data 是相对 CWD 的）
       TESTPLATFORM_DATABASE_URL: sqlite:////app/data/platform.db
@@ -41,7 +44,13 @@ services:
       # 不能透传宿主 .env 的 TESTPLATFORM_REDIS_PASSWORD——compose 变量插值会读到本地开发密码，
       # 而客户端带密码连无密码 redis 会被 AUTH 拒绝（health 探针 degraded、Celery 连不上 broker）。
       TESTPLATFORM_REDIS_PASSWORD: ""
+      # why 仍保留 dev 默认值：`docker compose up` 是文档里的一键演示入口，要求先造 token
+      # 会让「clone 下来就能跑」失效。风险由两道防线承担——端口只绑回环（见上），
+      # 以及启动时的 CRITICAL 告警。对外开放时用这两个变量收紧：
+      #   TESTPLATFORM_SECURITY_API_TOKEN=<强口令>
+      #   TESTPLATFORM_SECURITY_ALLOW_INSECURE_DEFAULTS=false
       TESTPLATFORM_SECURITY_API_TOKEN: ${TESTPLATFORM_SECURITY_API_TOKEN:-testplatform-dev-token}
+      TESTPLATFORM_SECURITY_ALLOW_INSECURE_DEFAULTS: ${TESTPLATFORM_SECURITY_ALLOW_INSECURE_DEFAULTS:-true}
       TESTPLATFORM_APP_DOCS_ENABLED: ${TESTPLATFORM_APP_DOCS_ENABLED:-true}
       # why：必须用容器内服务名 mock（127.0.0.1 在容器里指向容器自身，执行链路必然连不通）。
       # 同名 TESTPLATFORM_EXECUTION_BASE_URL 会被宿主 .env 插值覆盖成 http://127.0.0.1:8088/api，

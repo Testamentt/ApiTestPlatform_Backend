@@ -67,7 +67,7 @@ jenkins:                              # Jenkins 集成（execution.executor=jenk
 
 swagger:                              # Phase 2 影响分析（全带 default，缺失不阻塞启动）
   max_upload_bytes: 2000000           # Swagger 文档大小上限（超限拒绝解析）
-  hash_version: 2                     # 哈希算法版本（升级递增；2=sha256 指纹，旧快照不重建）
+  hash_version: 3                     # 哈希算法版本（升级递增；3=sha256+method/path 指纹，旧快照不重建但 diff 全标 changed）
   max_operation_ids_warn: 200         # operation 数告警阈值（超限只 warning 继续入库）
 
 llm:                                  # Phase 3 AI 生成（全带 default，缺失不阻塞启动）
@@ -87,6 +87,9 @@ llm:                                  # Phase 3 AI 生成（全带 default，缺
 
 security:                             # Bearer 鉴权 + 可选加固（两项默认关闭，不改变历史行为）
   api_token: testplatform-dev-token   # dev 默认仅供本地演示；生产必须由 TESTPLATFORM_SECURITY_API_TOKEN 覆盖
+  # 默认 true = 允许用上面这个公开默认 token 启动（本地演示开箱即用）；
+  # 对外部署设 false，则「仍用默认 token」会变成启动硬错误，而不是一条可能被忽略的告警。
+  allow_insecure_defaults: true
   jwt_secret: ""                      # 留空=关闭 JWT 通道；填入后额外接受 HS256 签名且带 exp 的 JWT
   jwt_algorithm: HS256                # 仅用于验签，白名单机制防 alg=none 降级
   jwt_issuer: ""                      # 可选：要求 iss 匹配

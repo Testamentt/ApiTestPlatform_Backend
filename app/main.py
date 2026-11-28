@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from app.api.v1 import api_router
-from app.core.config import get_settings
+from app.core.config import assert_token_not_default, get_settings, warn_default_token
 from app.core.database import init_db
 from app.core.exceptions import AppError
 from app.core.logging import setup_logging
@@ -54,17 +54,25 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     setup_logging(settings.app.debug)
+    # why 先告警再硬拦：默认 token 是公开字符串，任何拿到源码的人都能调通本服务。
+    # 告警永远可见（本地演示也需要知道这件事），硬拦只在显式关掉 allow_insecure_defaults 时生效。
+    warn_default_token(logger)
+    assert_token_not_default(settings)
     validate_prompts()  # prompt 缺文件/缺占位符启动即抛，不在生成任务运行期才失败
     # why：StaticFiles 挂载要求目录已存在，故在 create_app 时确保目录就绪
     Path("data").mkdir(exist_ok=True)
     Path(settings.execution.workspace_dir).mkdir(exist_ok=True)
-    # why：docs_url 用配置开关（生产设 docs_enabled=false 即关 /docs），默认开供演示开箱即用
+    # why：docs_url / redoc_url / openapi_url 三者必须一起受开关控制。
+    # 只关前两个是「半关」——FastAPI 的 openapi_url 默认恒为 "/openapi.json"，
+    # 生产按 docs_enabled=false 加固后，/openapi.json 仍会匿名返回全部接口清单、
+    # 参数 schema 与鉴权方案，等于把爆破地图留在门外。
     app = FastAPI(
         title=settings.app.name,
         version=settings.app.version,
         lifespan=lifespan,
         docs_url="/docs" if settings.app.docs_enabled else None,
         redoc_url="/redoc" if settings.app.docs_enabled else None,
+        openapi_url="/openapi.json" if settings.app.docs_enabled else None,
     )
     # why：CORS 按需挂载——frontend.cors_origins 为空（零前端部署）时不发 CORS 头，遵循白名单原则
     if settings.frontend.cors_origins:
@@ -136,8 +144,14 @@ def create_app() -> FastAPI:
     # 无鉴权静态挂载会随 task_id 自增被枚举，而报告含用例名与失败信息；
     # 测试文件（tasks/{id}/test_*.py 含请求参数/请求体）本来就必须留在挂载面之外
 
-    @app.get("/", include_in_schema=False)
-    def _root() -> RedirectResponse:
+    # why response_model=None：返回类型是 RedirectResponse | dict 的联合，FastAPI 会尝试
+    # 把它当 Pydantic 响应模型推导并报错；本路由有两种形态（重定向 / JSON），不需要响应模型。
+    @app.get("/", include_in_schema=False, response_model=None)
+    def _root() -> RedirectResponse | dict:
+        """根路径跳文档页。why 要跟 docs_enabled 联动：docs 关闭时 /docs 返回 404，
+        无条件 302 过去等于把「服务是活的」变成「跳到错误页」，探活与人工排障都会被误导。"""
+        if not settings.app.docs_enabled:
+            return {"status": "ok", "docs": "disabled"}
         return RedirectResponse(url="/docs")
 
     return app

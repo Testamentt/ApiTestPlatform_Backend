@@ -7,6 +7,10 @@ import difflib
 import re
 from dataclasses import dataclass
 
+# OpenAPI 路径参数占位符。why 与 openapi_parser._PATH_PARAM_RE 同源同形：
+# hash 侧与 breaking 侧必须用同一套归一化，否则会出现「指纹判变更、breaking 判不破坏」。
+_PATH_PARAM_RE = re.compile(r"\{[^}]+\}")
+
 
 @dataclass(frozen=True)
 class DiffResult:
@@ -45,10 +49,21 @@ def diff_operations(
 
 
 def _is_breaking(old_c, new_c) -> bool:
-    """breaking 联合判定：required 收紧 / type 变化 / 枚举删减 / 字段删除 / 响应状态码集合变化——
-    任一命中即破坏性；响应状态码新增不视为破坏。"""
+    """breaking 联合判定：method/path 变化 / required 收紧 / type 变化 / 枚举删减 / 字段删除 /
+    响应状态码集合变化——任一命中即破坏性；响应状态码新增不视为破坏。
+
+    why method/path 优先判：改动词或改路由后，存量用例发的请求必然打不到原接口
+    （404/405 或落到语义不同的端点），是比字段增删更强的破坏性信号。
+    path 比对用归一化形态（`{id}` 与 `{orderId}` 等价），避免参数改名被误判破坏性。
+    """
     if old_c is None or new_c is None:
         return True  # 契约缺失（如从无 body 变为有 body）保守视为 breaking
+    old_method, new_method = old_c.get("method"), new_c.get("method")
+    if old_method and new_method and str(old_method).upper() != str(new_method).upper():
+        return True  # ⑥ HTTP 动词变化（GET→POST：语义与幂等性都变了）
+    old_path, new_path = old_c.get("path"), new_c.get("path")
+    if old_path and new_path and _norm_path(old_path) != _norm_path(new_path):
+        return True  # ⑦ 路由变化（存量用例的 URL 直接失效）
     if set(new_c.get("required", [])) - set(old_c.get("required", [])):
         return True  # ① required 收紧（false→true 或新增必需项）
     if set(old_c.get("response_status_codes", [])) - set(new_c.get("response_status_codes", [])):
@@ -62,6 +77,13 @@ def _is_breaking(old_c, new_c) -> bool:
             return True  # ③ 枚举删减（下游只认 "active"，收到 "pending" 崩溃）
     # ④ 字段被删除（断言 KeyError）——直接返回差值布尔
     return bool(set(old_sig.keys()) - set(new_sig.keys()))
+
+
+def _norm_path(path: str) -> str:
+    """路径参数归一化：`/orders/{id}` 与 `/orders/{orderId}` 视为同一路由。
+    why 与 openapi_parser 的 hash 侧归一化保持同一口径——两处不一致会让
+    「hash 判了变更、breaking 判不破坏」自相矛盾。"""
+    return _PATH_PARAM_RE.sub(":param", str(path))
 
 
 def build_suggested_remap(removed_ops: list[str], added_ops: list[str]) -> dict:

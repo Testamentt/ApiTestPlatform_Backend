@@ -1,7 +1,7 @@
 # 本项目编码格式：UTF-8（无 BOM）。
 # AI 生成编排。why：create（Web 短操作）用传入 session + run_id 幂等 + 定向决策；
 # run_generation（Worker 长流程）用 session_factory 短事务分界——LLM 调用不占连接。
-# 防幻觉三层护栏：Pydantic 校验 + draft 恒为 + operation_id 服务端注入。
+# 防幻觉四层护栏：Pydantic 形状校验 + 语义校验（operation 契约反查） + draft 恒为 + operation_id 服务端注入。
 from __future__ import annotations
 
 import hashlib

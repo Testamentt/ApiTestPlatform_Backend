@@ -158,12 +158,23 @@ def contract_from_snapshot(contract: dict) -> SnapshotContract | None:
             # 只取顶层字段：body.a.b 的顶层是 a
             body_properties.add(key[len("body.") :].split(".")[0])
 
+    # why 读 body_required 而不是 required：`required` 是 breaking 判定口径，把必填 path/query
+    # 参数也合并了进去；拿它当「body 必填字段」会要求 body 里出现 id 这类路径参数，
+    # 使「必填 path 参数 + 有 body」的接口其合法用例在 confirm 时被判 body_missing_required。
+    # 旧快照没有 body_required（本次修复前落库）：退化为 `required - param_names`——
+    # 两个集合都来自同一份快照，差集正好还原「请求体顶层必填字段」，
+    # 无需重建旧快照即可修正历史数据的判定口径。
+    raw_body_required = contract.get("body_required")
+    if raw_body_required is not None:
+        body_required = set(raw_body_required)
+    else:
+        body_required = set(contract.get("required") or []) - param_names
     return SnapshotContract(
         op_method=str(method).upper(),
         op_path=str(path),
         param_names=param_names,
         body_properties=body_properties,
-        body_required=set(contract.get("required") or []),
+        body_required=body_required,
         response_codes={str(c) for c in (contract.get("response_status_codes") or [])},
         _response_schemas=contract.get("response_schemas") or {},
         # 旧快照没有这个键 → None → 鉴权自洽规则跳过，不误判历史数据

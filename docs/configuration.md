@@ -133,6 +133,7 @@ def get_settings() -> Settings:
 | 字段 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | security.api_token | testplatform-dev-token | dev 默认值仅供本地演示（开箱即用）；生产/CI 必须用 `TESTPLATFORM_SECURITY_API_TOKEN` 覆盖，禁止写死密钥 |
+| security.allow_insecure_defaults | true | 允许以上述公开默认 token 启动（本地演示开箱即用）。why 需要它：该值是仓库里公开的字符串，落到对外环境等于无鉴权；设 `false` 后「仍用默认 token」变成启动硬错误而非一条可能被忽略的告警。仅复用 `app.debug` 不够——debug 的既有语义是日志级别，开发时常设 false 以对齐生产日志 |
 | security.jwt_secret | "" | JWT 通道开关：留空即关闭（只认静态 token，保持历史行为）；填入后额外接受 HS256 签名且带 `exp` 的 JWT |
 | security.jwt_algorithm | HS256 | 验签算法白名单（显式指定，防 `alg=none` 降级攻击） |
 | security.jwt_issuer / jwt_audience | "" | 可选：非空时要求 JWT 的 `iss`/`aud` 匹配 |
@@ -240,6 +241,7 @@ TESTPLATFORM_LLM_TASK_TIMEOUT_SECONDS=600              # 生成任务硬超时
 
 # ---- Security（Bearer 鉴权；JWT 与限流可选，默认关闭）----
 TESTPLATFORM_SECURITY_API_TOKEN=testplatform-dev-token  # dev 默认仅供演示；生产必须覆盖
+TESTPLATFORM_SECURITY_ALLOW_INSECURE_DEFAULTS=true      # 对外部署设 false：仍用公开默认 token 时启动即失败
 TESTPLATFORM_SECURITY_JWT_SECRET=                       # 留空即关闭 JWT 通道
 TESTPLATFORM_SECURITY_JWT_ALGORITHM=HS256
 TESTPLATFORM_SECURITY_RATE_LIMIT_PER_MINUTE=0           # 0 即关闭限流
@@ -265,6 +267,7 @@ TESTPLATFORM_SECURITY_RATE_LIMIT_WINDOW_SECONDS=60
 | Worker | `--pool=solo` | `--pool=solo --concurrency=1`（单写者串行写 SQLite） |
 | 执行器 | `execution.executor=local`（默认） | 同为默认，可切 `jenkins`（需配好 `jenkins.*` 与 `.env` token，见 §2.10） |
 | base_url | 本地票多星兼容 mock（`http://127.0.0.1:9999/api`）或真实 bookingAPI（`http://127.0.0.1:8088/api`） | 容器内置 mock 服务（`http://mock:9999/api` 全离线）或 env 覆盖真环境；被测系统鉴权经 `execution.auth_*` 适配（Bearer token 前缀走 `execution.auth_token_prefix`） |
-| /docs | 默认开（docs_enabled=true） | 设 `TESTPLATFORM_APP_DOCS_ENABLED=false` 关闭 |
-| 鉴权 | Bearer Token（dev 默认 token） | Bearer Token（env 注入生产 token）；可叠加 JWT 与限流（建议生产开启） |
+| /docs | 默认开（docs_enabled=true） | 设 `TESTPLATFORM_APP_DOCS_ENABLED=false` 关闭；**同时关掉 `/openapi.json`**，否则接口清单仍可匿名拉取 |
+| 端口暴露 | 127.0.0.1:8000（uvicorn 默认） | compose 绑 `127.0.0.1:8000`；要对局域网提供服务需自行改绑，并同时覆盖 token + 设 `security.allow_insecure_defaults=false` |
+| 鉴权 | Bearer Token（dev 默认 token） | Bearer Token（env 注入生产 token）；可叠加 JWT 与限流（建议生产开启）。无论哪种形态，用默认 token 启动都会打 CRITICAL 告警 |
 | 队列隔离 | 默认 `celery.queue=testplatform` | 多环境共用一个 Redis 时按环境改 `celery.queue` |

@@ -29,12 +29,17 @@ def _doc(operation_id="listUsers", **over):
 
 
 def test_parse_document_creates_definition(session_factory):
+    from app.core.config import get_settings
+
     with session_factory() as s:
         defn, warnings = SwaggerService(s).parse_document(_doc())
         assert defn.version == "v1"
         assert defn.operation_ids == ["listUsers"]
-        # why=2：指纹算法 md5→sha256 时 hash_version 递增，快照记录当前算法代际
-        assert defn.hash_version == 2
+        # why 断言跟随配置而不是写死 3：hash_version 是「指纹算法代际」，会随算法演进递增
+        # （md5→sha256 是 2；本次把 method/path 纳入请求侧指纹是 3）。写死具体值会让
+        # 每次算法升级都变成一次无意义的测试改动，也不检查真正要验的东西——
+        # 「快照记录的是当前配置的代际」。
+        assert defn.hash_version == get_settings().swagger.hash_version
         assert warnings == []
 
 

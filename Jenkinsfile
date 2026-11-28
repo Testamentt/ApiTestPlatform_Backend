@@ -64,9 +64,14 @@ pipeline {
             --junitxml=reports/junit.xml \
             --alluredir=reports/allure-results --clean-alluredir \
             --cov-report=xml:reports/coverage.xml \
+            --cov-report=json:reports/coverage.json \
             --cov-report=html:reports/htmlcov \
             --cov-report=term-missing
-          .venv/bin/coverage report --include='app/services/*.py,app/utils/*.py' --fail-under=80
+          # why 逐文件而不是 coverage report --fail-under：后者判 TOTAL，
+          # 均值会把 dispatcher 这类低覆盖文件藏住；且 glob 不含 executors/ 子包
+          .venv/bin/python scripts/check_core_coverage.py --json reports/coverage.json
+          # 评估集离线用例（与 GitHub Actions 同口径，避免两处门禁漂移）
+          .venv/bin/pytest -o addopts= -q -m "eval and not slow"
         '''
       }
       post {

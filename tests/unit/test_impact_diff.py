@@ -9,10 +9,14 @@ def _hashes(ids, req="1", resp="1"):
     return {oid: {"request": req, "response": resp} for oid in ids}
 
 
-def _contract(required=None, signature=None, response_codes=None):
+def _contract(required=None, signature=None, response_codes=None, method=None, path=None):
     c = {"required": required or [], "signature": signature or {}}
     if response_codes is not None:
         c["response_status_codes"] = response_codes
+    if method is not None:
+        c["method"] = method
+    if path is not None:
+        c["path"] = path
     return c
 
 
@@ -78,6 +82,51 @@ def _diff_breaking(old_c, new_c):
     return diff_operations(
         ["op"], _hashes(["op"]), {"op": old_c}, ["op"], _hashes(["op"], req="2"), {"op": new_c}
     )
+
+
+def test_breaking_method_change():
+    """改 HTTP 动词是破坏性变更：存量用例发的请求语义全变了（幂等性、路径归属）。
+
+    why 必须单独锁：文档用显式 operationId 时（bookingAPI 96/96 都是），
+    operation_id 在改动词后不变，若不把 method 纳入指纹，diff 会判「完全没变化」——
+    影响圈定为空、一键回归跑不到用例，且界面显示「无变化」，属最危险的静默失效。
+    """
+    d = _diff_breaking(
+        _contract(method="GET", path="/orders/:param"),
+        _contract(method="POST", path="/orders/:param"),
+    )
+    assert d.breaking_changed == ["op"]
+
+
+def test_breaking_path_change():
+    """改路由同样是破坏性变更：存量用例的 URL 直接打不到原接口。"""
+    d = _diff_breaking(
+        _contract(method="GET", path="/orders/:param"),
+        _contract(method="GET", path="/purchases/:param"),
+    )
+    assert d.breaking_changed == ["op"]
+
+
+def test_path_param_rename_is_not_breaking():
+    """路径参数改名（{id}→{orderId}）不是破坏性变更：URL 实例化结果不变。
+
+    why 归一化：`/orders/{id}` 与 `/orders/{orderId}` 是同一路由的等价写法，
+    误判 breaking 会让一次纯改名触发全量回归。
+    """
+    d = _diff_breaking(
+        _contract(method="GET", path="/orders/{id}"),
+        _contract(method="GET", path="/orders/{orderId}"),
+    )
+    assert d.breaking_changed == []
+
+
+def test_method_case_insensitive():
+    """method 大小写不可信，比对必须归一化。"""
+    d = _diff_breaking(
+        _contract(method="get", path="/orders/:param"),
+        _contract(method="GET", path="/orders/:param"),
+    )
+    assert d.breaking_changed == []
 
 
 def test_breaking_required_tighten():

@@ -100,7 +100,11 @@ markers = [
 ]
 
 [tool.coverage.report]
-# 全项目覆盖率门槛；核心模块（services+utils）≥80 由 CI 单独 fail-under 校验
-fail_under = 60
+# 全项目覆盖率门槛。why=88：原值 60 对实测 93% 毫无约束力——33 个百分点的余量意味着
+# 约 1000 条未覆盖语句仍能过门禁，门槛事实上只剩「防崩塌」作用。取实测值下浮约 5pt
+# （留出正常迭代的波动空间，避免每加一个 if 分支就红），真正做到「掉下来就拦」。
+# 核心模块（services + utils）≥80 由 scripts/check_core_coverage.py 逐文件校验，
+# 不再用 `--fail-under`（那判的是 TOTAL，会把低覆盖文件藏在均值里）。
+fail_under = 88
 show_missing = true
 skip_covered = true

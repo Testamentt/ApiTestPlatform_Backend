@@ -47,7 +47,7 @@ def test_ai_generate_to_confirm_to_execute(client, session_factory, monkeypatch)
     assert task["result_summary"]["draft_created"] == 2
     assert task["celery_task_id"] is not None  # celery_task_id 持久化
 
-    # 2. draft 用例：source=ai、逐条评分、status=draft（防幻觉三层护栏）
+    # 2. draft 用例：source=ai、逐条评分、status=draft（防幻觉四层护栏）
     cases = client.get("/api/v1/cases?status=draft").json()["data"]["items"]
     ai_cases = [c for c in cases if c["source"] == "ai"]
     assert len(ai_cases) == 2

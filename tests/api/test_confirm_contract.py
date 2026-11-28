@@ -198,3 +198,114 @@ def _seed_case_simple(client):
         json={"name": "c", "operation_id": "op", "method": "GET", "path": "/x"},
     )
     return r.json()["data"]["id"]
+
+
+# ---------- 必填 path 参数 + 有 body 的组合（曾经的 100% 误拒） ----------
+
+# why 单独一份文档：这是 REST 里最常见的形态（PUT /orders/{id} 带 body），
+# 也是 confirm 链路唯一漏掉的组合——此前的用例全部是「有 path 参数但无 body」，
+# 恰好绕开了「path 必填参数被误当成 body 必填字段」的缺陷。
+DOC_WITH_BODY = {
+    "openapi": "3.0.3",
+    "info": {"title": "t", "version": "1"},
+    "paths": {
+        "/orders/{orderId}": {
+            "put": {
+                "operationId": "updateOrder",
+                "parameters": [
+                    {
+                        "name": "orderId",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {"amount": {"type": "number"}},
+                                "required": ["amount"],
+                            }
+                        }
+                    },
+                },
+                "responses": {"200": {"description": "ok"}},
+            }
+        }
+    },
+}
+
+
+def test_snapshot_body_required_excludes_path_params():
+    """快照的 body_required 只能含请求体字段，不得混入必填 path/query 参数。
+
+    why 单独断言键的语义：`required` 是 breaking 判定口径（请求侧全部必需项），
+    `body_required` 才是校验口径。两者混用会让 confirm 要求 body 里出现 orderId。
+    """
+    contract = parse_openapi(DOC_WITH_BODY).operation_contracts["updateOrder"]
+    assert contract["required"] == ["amount", "orderId"]  # breaking 口径：两者都算必需
+    assert contract["body_required"] == ["amount"]  # 校验口径：只有请求体字段
+
+
+def test_confirm_accepts_path_param_case_with_body(client, session_factory):
+    """必填 path 参数 + 必填 body 字段的接口：合法用例必须能激活（回归 P0）。
+
+    why 是回归用例：修复前 snapshot 的 body_required 混入 orderId，
+    这条 body 只含 amount 的用例会被判 body_missing_required 而永远无法激活——
+    且 prompt 明确要求 body 只含 schema 字段，模型不可能自己修好，属确定性失败。
+    """
+    _seed_snapshot(session_factory, DOC_WITH_BODY)
+    cid = _seed_case(
+        session_factory,
+        operation_id="updateOrder",
+        method="PUT",
+        path="/orders/1",
+        expected_status=200,
+        body={"amount": 10},
+    )
+    r = _confirm(client, cid)
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["status"] == "active"
+
+
+def test_confirm_still_rejects_genuinely_missing_body_field(client, session_factory):
+    """反向守卫：真的缺请求体必填字段时必须仍然拒绝（别把 P0 修成「永不校验」）。"""
+    _seed_snapshot(session_factory, DOC_WITH_BODY)
+    cid = _seed_case(
+        session_factory,
+        operation_id="updateOrder",
+        method="PUT",
+        path="/orders/1",
+        expected_status=200,
+        body={"note": "只有非法字段"},  # 缺 amount
+    )
+    r = _confirm(client, cid)
+    assert r.status_code == 422
+    assert r.json()["code"] == "CASE_CONTRACT_MISMATCH"
+
+
+def test_snapshot_without_body_required_key_falls_back_to_required_minus_params():
+    """旧快照（本次修复前落库）没有 body_required：按 required − param_names 还原。
+
+    why 要还原而不是直接跳过校验：两个集合都在同一份快照里，差集正好是
+    「请求体顶层必填字段」，无需重建旧快照即可修正历史数据的判定口径。
+    """
+    from app.services.generation_validators import contract_from_snapshot
+
+    legacy = {
+        "method": "PUT",
+        "path": "/orders/{orderId}",
+        "required": ["amount", "orderId"],
+        "signature": {
+            "param:path:orderId": {"type": "string", "enum": []},
+            "body.amount": {"type": "number", "enum": []},
+        },
+        "response_status_codes": ["200"],
+        "response_schemas": {"200": {"type": "object"}},
+    }
+    restored = contract_from_snapshot(legacy)
+    assert restored is not None
+    assert restored.body_required == {"amount"}  # orderId 是 path 参数，已被差集剔除

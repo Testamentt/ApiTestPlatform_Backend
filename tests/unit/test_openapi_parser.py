@@ -183,6 +183,44 @@ def test_autogen_operation_id_normalizes_path_params():
 # ---------- 分段 hash ----------
 
 
+def test_method_change_changes_request_hash():
+    """请求侧指纹必须含 method。why：文档用显式 operationId 时 id 在改动词后不变，
+    指纹若不含 method，`GET /x` → `POST /x` 会被判成「完全没变化」——
+    影响分析因此静默漏报（affected 为空、界面显示无变化），这是最危险的一类失效。
+    """
+    base = {"path": "/orders/{id}", "operation_id": "opA"}
+    h1 = parse_openapi(_swagger([{**base, "method": "GET"}])).operation_hashes["opA"]
+    h2 = parse_openapi(_swagger([{**base, "method": "POST"}])).operation_hashes["opA"]
+    assert h1["request"] != h2["request"]  # 动词变 → 请求 hash 变
+    assert h1["response"] == h2["response"]  # 响应未动
+
+
+def test_path_change_changes_request_hash():
+    """请求侧指纹必须含 path：改路由后存量用例的 URL 直接失效。"""
+    h1 = parse_openapi(
+        _swagger([{"path": "/orders/{id}", "method": "GET", "operation_id": "opA"}])
+    ).operation_hashes["opA"]
+    h2 = parse_openapi(
+        _swagger([{"path": "/purchases/{id}", "method": "GET", "operation_id": "opA"}])
+    ).operation_hashes["opA"]
+    assert h1["request"] != h2["request"]
+
+
+def test_path_param_rename_keeps_request_hash():
+    """路径参数改名不该改指纹：`{id}` 与 `{orderId}` 是同一路由的等价写法。
+
+    why 要锁住：归一化过头会让真实的路由变更漏报，归一化不足会让纯改名
+    触发全量回归——两个方向都得有测试兜着。
+    """
+    h1 = parse_openapi(
+        _swagger([{"path": "/orders/{id}", "method": "GET", "operation_id": "opA"}])
+    ).operation_hashes["opA"]
+    h2 = parse_openapi(
+        _swagger([{"path": "/orders/{orderId}", "method": "GET", "operation_id": "opA"}])
+    ).operation_hashes["opA"]
+    assert h1["request"] == h2["request"]
+
+
 def test_request_change_only_request_hash():
     h1 = parse_openapi(_swagger([_users_op()])).operation_hashes["listUsers"]
     h2 = parse_openapi(

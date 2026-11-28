@@ -311,7 +311,15 @@ def _normalize(value):
 
 
 def _build_request_core(op: ParsedOperation) -> dict:
-    """请求侧 hash 输入：参数元信息（name/in/required）显式保留，schema 过白名单。"""
+    """请求侧 hash 输入：方法/路径 + 参数元信息（name/in/required）显式保留，schema 过白名单。
+
+    why 把 method/path 纳入指纹：文档用显式 `operationId` 时（bookingAPI 96/96 都是），
+    operation_id 在改动词、改路由后**保持不变**，只靠参数与 body 差异判定会让
+    「GET /orders/{id} → POST /orders/{id}」「/orders → /purchases」这类最典型的破坏性变更
+    被判成「完全没变化」——affected_case_ids 为空、一键回归跑不到用例，且界面显示「无变化」。
+    path 归一化到 `:param` 形态：`/orders/{id}` 与 `/orders/{orderId}` 属同一路由的等价写法，
+    不该因参数改名被判 breaking（与 `_autogen_operation_id` 的归一化口径一致）。
+    """
     params = [
         {
             "name": p["name"],
@@ -329,7 +337,13 @@ def _build_request_core(op: ParsedOperation) -> dict:
         if op.request_body
         else None
     )
-    return {"parameters": params, "request_body": body}
+    return {
+        # why 大写：文档里 method 的大小写不可全信，指纹必须在同一口径下比较
+        "method": op.method.upper(),
+        "path": _PATH_PARAM_RE.sub(":param", op.path),
+        "parameters": params,
+        "request_body": body,
+    }
 
 
 def _build_response_core(op: ParsedOperation) -> dict:
@@ -375,6 +389,12 @@ def _extract_contract(
     `_build_request_core` / `_build_response_core`，加这几个键不影响 impact diff 判定。
     """
     required: list[str] = []
+    # why 单独记一份「请求体顶层必填」：`required` 是 breaking 判定口径（path/query 必填参数
+    # 与 body 必填字段合并，回答「这个接口多了哪些必需项」），而 confirm 侧要回答的是另一个
+    # 问题——「这条用例的 body 缺没缺必填字段」。两者混用一个键时，`PUT /orders/{id}` 这类
+    # 「必填 path 参数 + 有 body」的接口会让 confirm 拿 id 去要求 body.member，
+    # 合法用例被误判 body_missing_required(422)。故拆成 body_required 供校验侧专用。
+    body_required: list[str] = []
     signature: dict = {}
     for p in parameters:
         if p.get("required"):
@@ -382,9 +402,16 @@ def _extract_contract(
         _collect_signature(f"param:{p['in']}:{p['name']}", p.get("schema", {}), signature)
     if request_body:
         # why：请求体顶层必填字段也是「必需项」——breaking 的 required 收紧判定必须覆盖
-        required.extend((request_body.get("schema") or {}).get("required") or [])
+        body_required = list((request_body.get("schema") or {}).get("required") or [])
+        required.extend(body_required)
         _collect_signature("body", request_body.get("schema", {}), signature)
-    contract: dict = {"required": sorted(set(required)), "signature": signature}
+    contract: dict = {
+        "required": sorted(set(required)),
+        # why 恒写（含空列表）：旧快照缺这个键时 confirm 侧按「不可判定」降级，
+        # 新快照显式给空列表才表示「确实没有必填 body 字段」。
+        "body_required": sorted(set(body_required)),
+        "signature": signature,
+    }
     if responses is not None:
         contract["response_status_codes"] = sorted(str(c) for c in responses)
         # 响应 schema 归一化后存入：断言字段校验需要叶子结构，hash 侧的 _normalize 会剥掉

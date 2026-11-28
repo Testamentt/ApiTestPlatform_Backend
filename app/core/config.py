@@ -14,6 +14,10 @@ import yaml
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict
 
+# why 在 core 内部 import core.exceptions 是安全的：exceptions 只定义异常类、不反向依赖 config，
+# 不构成循环。启动期校验失败用 AppError 而不是裸 ValueError——统一错误契约（code/message/detail）。
+from app.core.exceptions import AppError
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]  # backend/
 
 
@@ -106,9 +110,10 @@ class SwaggerSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_upload_bytes: int = 2_000_000
-    # why=2：指纹算法 md5→sha256 时按本字段语义递增——旧快照（1/md5）与新解析（2/sha256）
-    # diff 时保守全标 changed，防跨算法指纹混比
-    hash_version: int = 2
+    # why=3：指纹算法 md5→sha256 时递增到 2；本次把 method/path 纳入请求侧指纹
+    # （修「改动词/改路由被判无变化」的漏报）再次递增。跨版本比对时旧快照保守全标 changed，
+    # 防「旧算法指纹 vs 新算法指纹」混比得出错误结论。
+    hash_version: int = 3
     max_operation_ids_warn: int = 200
 
 
@@ -174,6 +179,57 @@ class SecuritySettings(BaseModel):
     jwt_audience: str = ""
     rate_limit_per_minute: int = 0
     rate_limit_window_seconds: int = 60
+    # why 独立开关而不是复用 app.debug：debug 的既有语义是「日志级别」（开发时常设 false
+    # 以对齐生产日志），拿它做安全判据会误伤本地开发——本机 settings.yaml 就是 debug:false
+    # + 默认 token，硬拦会让「clone 下来按快速开始跑」直接起不来。
+    # 默认 True 保持既有部署行为不变；生产/对外环境设
+    # TESTPLATFORM_SECURITY_ALLOW_INSECURE_DEFAULTS=false 即把「公开默认 token」变成启动硬错误。
+    # 注：无论此项为何，检测到默认 token 都会打 CRITICAL 告警（见 warn_default_token）。
+    allow_insecure_defaults: bool = True
+
+
+# dev 开箱即用占位 token。why 单独常量：它同时是「默认值」与「生产必须覆盖的哨兵」，
+# 两处引用必须同源，否则改了一边另一边就失去防护意义。
+DEV_DEFAULT_API_TOKEN = "testplatform-dev-token"
+
+
+def assert_token_not_default(settings: Settings) -> None:
+    """启用严格模式时，拒绝以公开的 dev 默认 token 启动。
+
+    why 需要这道硬拦：`docker compose up` 与 `config/settings.example.yaml` 的默认值都是
+    这个公开字符串，落到对外环境等于给全网一个已知口令的后台（可建/删用例、触发执行、
+    消耗真实 LLM 额度）。仅靠注释提醒已在多轮迭代里被证明无效——注释不会阻止部署。
+    why 需要开关：本地演示（快速开始里的 uvicorn 直跑）就是靠默认 token 开箱即用，
+    无条件硬拦会让新用户第一步就失败；而那类本地进程本就只监听 127.0.0.1。
+    """
+    if settings.security.allow_insecure_defaults:
+        return
+    if settings.security.api_token.strip() == DEV_DEFAULT_API_TOKEN:
+        raise AppError(
+            "INSECURE_DEFAULT_TOKEN",
+            status_code=500,
+            detail=(
+                "security.allow_insecure_defaults=false 时不得使用 dev 默认 api_token"
+                "（testplatform-dev-token）。请用 TESTPLATFORM_SECURITY_API_TOKEN 覆盖，"
+                "或本地演示时把 security.allow_insecure_defaults 置回 true。"
+            ),
+        )
+
+
+def warn_default_token(logger) -> None:
+    """检测到公开默认 token 时打 CRITICAL——永远可见，不依赖严格模式。
+
+    why 用 CRITICAL 而不是 WARNING：这是「任何拿到仓库的人都能调通你的接口」级别的
+    事实，埋在 INFO 里等于没有。日志里只要出现这一条，就说明该环境不得对外暴露。
+    """
+    if get_settings().security.api_token.strip() != DEV_DEFAULT_API_TOKEN:
+        return
+    logger.critical(
+        "安全提示：正在使用公开的 dev 默认 api_token（%s）。该值写在仓库与 compose 里，"
+        "任何拿到源码的人都能调通本服务；本地演示可接受，对外暴露前必须用 "
+        "TESTPLATFORM_SECURITY_API_TOKEN 覆盖并设 security.allow_insecure_defaults=false。",
+        DEV_DEFAULT_API_TOKEN,
+    )
 
 
 class FrontendSettings(BaseModel):

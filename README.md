@@ -89,13 +89,16 @@ Worker 异常退出时任务状态以 DB 为准，重启后由 `scan_stale_tasks
 
 CI 的每个 job 都设有 fail-under 阈值，不达标即拦截合入；测试结果同时是「页面」和「制品」，不是只躺在控制台日志里。
 
-- 双通道门禁：GitHub Actions 三个 job（`test-fast`：ruff + pytest + 覆盖率；`test-slow`：e2e 冒烟；`docker-build`：镜像构建验证）+ `Jenkinsfile` 四阶段（准备环境 → 静态检查 + 文档门禁 → 测试与覆盖率 → 慢测试 / 镜像构建，后两项各占一个可选 stage，由 `RUN_SLOW` / `RUN_DOCKER` 控制），参数为 `PYTHON_BIN` / `RUN_SLOW` / `RUN_DOCKER`。两处阈值同源：全局覆盖率 60%，`services` + `utils` 核心模块 80%。
-- 标准报告产物：一次 pytest 同时产 `reports/junit.xml`（逐用例）、`reports/coverage.xml` + `reports/htmlcov`（覆盖率趋势与行级明细）、`reports/allure-results`（Allure 测试结果）。这三种格式都是流水线可直接消费的交换格式，报告因此有「页面」与「制品」两种读法。
+- 双通道门禁：GitHub Actions 三个 job（`test-fast`：ruff + 文档门禁 + pytest + 覆盖率；`test-slow`：e2e 冒烟；`docker-build`：镜像构建验证）+ `Jenkinsfile` 五阶段（准备环境 → 静态检查 + 文档门禁 → 测试与覆盖率 → 慢测试 / 镜像构建，末两个各占一个可选 stage，由 `RUN_SLOW` / `RUN_DOCKER` 控制），参数为 `PYTHON_BIN` / `RUN_SLOW` / `RUN_DOCKER`。两处阈值同源：全局覆盖率 88%，`services` + `utils` 核心模块逐文件 80%（含 `executors/` 子包）。
+- 评估集进默认门禁：`test-fast` 跑 `pytest -m "eval and not slow"`（20 条纯离线用例：parser 契约、fixture↔parser 反漂移、baseline 自检、空文档不调 LLM），零外部依赖零成本。此前这一步只有 `--collect-only | grep "::"` 守卫，等于只验证「有用例」不验证「用例还成立」——prompt 改坏或 fixture 漂移不会变红。
+- 逐文件覆盖率门禁：`scripts/check_core_coverage.py` 读 `coverage.json` 逐文件判定。why 不用 `coverage report --include=... --fail-under=80`：它的 `fail_under` 判的是 **TOTAL**，实测该集合均值 93%，`dispatcher.py`（72%）这类该盯的文件混在均值里永远不红；且 `app/services/*.py` 这个 glob 不含 `app/services/executors/`，两个执行器实现恰好漏在门禁外。
+- 标准报告产物：一次 pytest 同时产 `reports/junit.xml`（逐用例）、`reports/coverage.xml` + `coverage.json` + `reports/htmlcov`（覆盖率趋势、行级明细与逐文件门禁输入）、`reports/allure-results`（Allure 测试结果）。这几类都是流水线可直接消费的交换格式，报告因此有「页面」与「制品」两种读法。
 - 发布与归档：Actions 侧用 `EnricoMi/publish-unit-test-result-action` 把逐用例结果发到 Checks / PR 注释，`upload-artifact` 归档 `reports/`（保留 14 天）；Jenkins 侧 `junit` + `recordCoverage` + `publishHTML`（coverage HTML）+ `allure` + `archiveArtifacts`（`reports/**`）。构建失败同样挂报告，构建页可直接点开红用例。
 - 报告层不判门禁：发布步骤带 `hashFiles` 守卫与 `continue-on-error`，Jenkins 的 `recordCoverage` 包 `fileExists`、Allure 步骤包 `try/catch`。收集期崩溃时不产 `junit.xml`，这些守卫让「报告发布失败」不会伪装成「测试失败」，也不把已通过的测试判红。
-- 门禁实测（2026-11-17 本地全量复跑，**本文是唯一数字来源**）：`pytest` **568 passed / 33 deselected**；`33 deselected` = 4 条仅 `slow` 的 e2e + 29 条 `eval`（评估集）。`slow` 单列跑 `pytest -m "slow and not eval"` = 4 条（3 passed / 1 skipped，无 LLM key 时跳过真 LLM 那条）；评估集 `pytest -m eval` = 29 条（有 key 全绿约 85s、成本约 $0.023/轮；无 key 时 20 passed / 9 skipped）。覆盖率同批实测：全项目 **93.39%**、核心模块（services + utils）**93.78%**，门禁阈值 60 / 80。`ruff check` / `ruff format --check` 与 `scripts/doc_check.py`、`scripts/doc_hygiene.py`、`scripts/encoding_check.py`、`scripts/check_lock.py` 全绿。覆盖率随用例数变化，引用时以同一次 CI run 的 `reports/coverage.xml` 为准。
+- 门禁实测（2026-12-07 本地全量复跑，**本文是唯一数字来源**）：`pytest` **593 passed / 33 deselected**；`33 deselected` = 4 条仅 `slow` 的 e2e + 29 条 `eval`（评估集）。`slow` 单列跑 `pytest -m "slow and not eval"` = 4 条（3 passed / 1 skipped，无 LLM key 时跳过真 LLM 那条）；评估集拆两档：`-m "eval and not slow"` = 20 条（进 CI 默认门禁，无 key 也全绿）与 `-m eval` = 29 条（有 key 全绿约 85s、成本约 $0.023/轮；无 key 时 20 passed / 9 skipped）。覆盖率同批实测：全项目 **93.82%**、核心模块 25 个文件逐文件全过 80，门禁阈值 88 / 逐文件 80。`ruff check` / `ruff format --check` 与 `scripts/doc_check.py`、`scripts/doc_hygiene.py`、`scripts/encoding_check.py`、`scripts/check_lock.py` 全绿。覆盖率随用例数变化，引用时以同一次 CI run 的 `reports/coverage.xml` 为准。
 - 真实 Jenkins 验证：在与 `Jenkinsfile` 等价的 Windows job 上跑完 build #7 / #8（SUCCESS，当时 368 passed / 4 deselected），`junit` 收 368 条用例，coverage 趋势页与 `Allure Report` 页均返回 200，`allure-results` / `allure-report` / `junit.xml` / `coverage.xml` / `htmlcov` 全部进构建归档。这是「在真实 Jenkins 上完成过一次完整验证」，不等于生产集成；仓库内 `Jenkinsfile` 走 `sh` 与 `.venv/bin`，需要 Linux agent，跨机器复现还取决于 Jenkins 插件与 Allure 工具链配置。
-- 接口鉴权防护：HTTPBearer 统一依赖注入，无凭证返回 401、凭证错误返回 403；`/health` 免鉴权作探针，`/docs` 在生产环境可一键关闭。
+- 接口鉴权防护：HTTPBearer 统一依赖注入，无凭证返回 401、凭证错误返回 403；`/health` 免鉴权作探针。
+- 生产防呆（默认 token / 接口清单）：`api_token` 的 dev 默认值 `testplatform-dev-token` 是仓库里公开的字符串，因此启动时**无条件打 CRITICAL 告警**，并在 `security.allow_insecure_defaults=false` 时**直接拒绝启动**——照 `docker compose up` 起的环境默认只绑 `127.0.0.1`（见 compose 的 ports），要对外暴露需同时覆盖 token 并关掉该开关。`docs_enabled=false` 现在同时关掉 `/docs`、`/redoc` **与 `/openapi.json`**：此前只关前两个，接口清单、参数 schema 与鉴权方案仍可匿名拉取，属「以为关了其实没关」的假加固。
 - 全链路追踪：`X-Request-ID` 中间件让 Web → Celery → LLM 的日志贯穿同一请求 id，故障可按 id 一次性检索定位。
 - AI 治理红线：LLM 调用必须走唯一封装，输出必过 Schema 校验，生成结果恒为 `draft`，密钥只放 `.env`，测试必 mock LLM。
 - 工程红线：禁止吞异常；外部调用必设 timeout（值来自 config）；SQLite 强制 WAL 模式。
@@ -167,7 +170,7 @@ stateDiagram-v2
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `pytest -q` | 后端测试门禁（单元 / 接口 / 任务），2026-11-17 实测 568 passed / 33 deselected |
+| `pytest -q` | 后端测试门禁（单元 / 接口 / 任务），2026-12-07 实测 593 passed / 33 deselected |
 | `pytest -m slow` | 慢测试 / e2e 冒烟（CI 单独 job，不随默认门禁） |
 | `pytest -m slow tests/e2e/test_real_full_chain.py -s` | 真实全链路 e2e：真 LLM（配置里的 OpenAI 兼容端点）+ 真 pytest 子进程 + 真 HTTP；进程级用 `REAL_E2E_PROCESS=1`（见下） |
 | `pytest --junitxml=reports/junit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/htmlcov` | 本地复现 CI 报告产物（先建 `reports/`；JUnit + coverage XML/HTML）。Allure 结果由 `--alluredir=reports/allure-results --clean-alluredir` 产出，该参数由 `dev` extras 中的 `allure-pytest` 提供（`pip install -e ".[dev]"` 已包含，本地可完整复现 CI/Jenkins 的同一套产物） |
@@ -321,7 +324,7 @@ ApiTestPlatform_Backend/        # 本仓库（后端）
 ├── scripts/                    # mock_target / start_all / start_beat / jenkins_smoke / doc_check
 ├── tests/                      # 单元 / 接口 / 任务 / e2e（含真实全链路 test_real_full_chain.py）
 ├── docs/                       # architecture / api / database 等专题文档
-├── Jenkinsfile                 # Jenkins 四阶段流水线（junit / recordCoverage / publishHTML / Allure / 归档）
+├── Jenkinsfile                 # Jenkins 五阶段流水线（junit / recordCoverage / publishHTML / Allure / 归档）
 ├── .github/workflows/ci.yml    # GitHub Actions 三 job（含逐用例结果发布与报告归档）
 ├── reports/                    # 测试产物（运行时生成，gitignore）：junit.xml / coverage.xml / htmlcov / allure-results
 └── docker-compose.yml          # api + worker + beat + redis + mock 一键编排（前端走 frontend profile）
@@ -361,13 +364,13 @@ ApiTestPlatform_Backend/        # 本仓库（后端）
 | [docs/impact-analysis.md](docs/impact-analysis.md) | 变更影响分析算法、一键回归、fix-hints |
 | [docs/configuration.md](docs/configuration.md) | 配置管理（十段配置 + env 覆盖 + 三处同步清单） |
 | [docs/roadmap.md](docs/roadmap.md) · [docs/TODO.md](docs/TODO.md) | 迭代方向（活文档）· 分阶段完成项台账 |
-| [Jenkinsfile](Jenkinsfile) · [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI 双通道实现：四阶段流水线；JUnit / coverage / Allure 产物与发布、归档的准入条件 |
+| [Jenkinsfile](Jenkinsfile) · [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI 双通道实现：五阶段流水线；JUnit / coverage / Allure 产物与发布、归档的准入条件 |
 
 ## 10. 协作、许可与联系
 
 本仓库是个人维护的开源项目：代码按现状开放，欢迎阅读、评审与二次开发。
 
 - 缺陷、设计与用法问题走 Issue；补丁走 PR，请先说明改动意图与影响面。合入前需过三道门禁：`ruff check` / `ruff format --check`、`pytest -q`、`scripts/doc_check.py`。
-- 复用前请先开 Issue 沟通，尤其生产或商业场景：仓库未单列 LICENSE 文件，维护边界与授权需要逐例确认，不要默认它已达到生产就绪（已知边界见 [docs/roadmap.md](docs/roadmap.md)）。
+- 复用前请先开 Issue 沟通，尤其生产或商业场景：本仓库为 **MIT** 许可（见 [LICENSE](LICENSE)），但维护边界与生产就绪程度需逐例确认，不要默认它已达到生产就绪（已知边界见 [docs/roadmap.md](docs/roadmap.md)）。
 - 安全问题（鉴权绕过、命令注入、密钥泄露）不要公开提 Issue：先在仓库的 Issue 区说明「涉及安全问题、需要私下沟通」，再按维护者给出的渠道提交细节，修复后再公开。
 - 前端仓库：[ApiTestPlatform_Frontend](https://github.com/Testamentt/ApiTestPlatform_Frontend)（Vue 3 四页管理界面，与本文后端接口契约对齐）。
