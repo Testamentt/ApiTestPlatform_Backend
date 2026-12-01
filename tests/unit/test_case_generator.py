@@ -491,3 +491,147 @@ def test_eq_none_uses_is_comparison():
     compile(src, "<test>", "exec")
     assert "_dig(payload, 'data.err') is None" in src
     assert "== None" not in src
+
+
+# ---------- 单请求超时与任务预算分离 ----------
+
+
+def test_renders_request_timeout_not_pytest_timeout(monkeypatch):
+    """渲染进用例的超时必须是 request_timeout（单请求），不是 pytest_timeout（整个子进程）。
+
+    why 是回归用例：此前渲染层直接读 pytest_timeout（300s）塞进每条 httpx 请求，
+    被测系统只要有一个接口挂住，第一条用例就吃光整个任务预算，剩余用例一个都不跑，
+    最终落 SUBPROCESS_TIMEOUT——用户看到「执行超时」，真实原因（单接口不响应）被完全掩盖。
+    """
+    from app.core.config import get_settings
+
+    execution = get_settings().execution
+    monkeypatch.setattr(execution, "request_timeout", 7)
+    monkeypatch.setattr(execution, "pytest_timeout", 300)
+    case = TestCase(
+        id=90,
+        name="t",
+        method="GET",
+        path="/x",
+        operation_id="op",
+        expected_status=200,
+        status="active",
+    )
+    src = render_test_file(case)
+    assert "timeout=7)" in src
+    assert "timeout=300)" not in src
+
+
+def test_conftest_login_timeout_uses_request_timeout(monkeypatch):
+    """登录请求同样用单请求超时：登录挂住时应快速失败并报「未获取到 token」，
+    而不是占满整个任务预算后表现为「执行超时」。"""
+    from app.core.config import get_settings
+
+    execution = get_settings().execution
+    monkeypatch.setattr(execution, "request_timeout", 9)
+    monkeypatch.setattr(execution, "pytest_timeout", 300)
+    src = render_conftest()
+    assert "LOGIN_TIMEOUT = 9" in src
+    assert "LOGIN_TIMEOUT = 300" not in src
+
+
+# ---------- 用例自带 headers 必须真正生效 ----------
+
+
+def test_case_headers_are_rendered(monkeypatch):
+    """用例声明的 headers 要真的出现在请求里。
+
+    why 是回归用例：headers 这一列有模型字段、有 schema 白名单（24 行校验），
+    但渲染层从未读取过它——写进去能存、能读、能过校验，就是不生效。
+    调用方会误以为请求头已按声明发出，而这在「不同网关用不同鉴权头名」时是错的。
+    """
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings().execution, "auth_enabled", False)
+    case = TestCase(
+        id=80,
+        name="custom header",
+        method="GET",
+        path="/x",
+        operation_id="op",
+        expected_status=401,
+        status="active",
+        headers={"X-Gateway-Token": "invalid_token"},
+    )
+    src = render_test_file(case)
+    compile(src, "<t>", "exec")
+    assert "X-Gateway-Token" in src
+    assert "invalid_token" in src
+    assert "headers=heads" in src
+
+
+def test_case_headers_token_placeholder_binds_session_fixture(monkeypatch):
+    """<TOKEN> 占位符在运行时替换成 session token，且凭证不落生成文件。
+
+    why 占位符而不是明文：schema 不允许填真凭据，而「自定义头名 + 真实 token」
+    是真实场景。运行时替换同时满足两点——既生效，又不把凭证写进执行产物。
+    """
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings().execution, "auth_enabled", True)
+    case = TestCase(
+        id=81,
+        name="custom header with token",
+        method="GET",
+        path="/x",
+        operation_id="op",
+        expected_status=200,
+        status="active",
+        headers={"X-Api-Key": "<TOKEN>"},
+    )
+    src = render_test_file(case)
+    compile(src, "<t>", "exec")
+    assert "def test_81(token):" in src  # 依赖 session fixture
+    assert "heads = {'X-Api-Key': '<TOKEN>'}" in src
+    assert ".replace('<TOKEN>', token)" in src
+
+
+def test_case_headers_take_precedence_over_executor_default(monkeypatch):
+    """用例 headers 非空时不再注入执行层默认鉴权头（以用例声明为准）。"""
+    from app.core.config import get_settings
+
+    execution = get_settings().execution
+    monkeypatch.setattr(execution, "auth_enabled", True)
+    monkeypatch.setattr(execution, "auth_token_header", "Authorization")
+    case = TestCase(
+        id=82,
+        name="override",
+        method="GET",
+        path="/x",
+        operation_id="op",
+        expected_status=401,
+        status="active",
+        headers={"X-Custom": "invalid_token"},
+    )
+    src = render_test_file(case)
+    compile(src, "<t>", "exec")
+    assert "X-Custom" in src
+    # 默认头不应再被单独注入
+    assert "'Authorization': 'Bearer ' + token" not in src
+
+
+def test_case_without_headers_keeps_executor_default(monkeypatch):
+    """反向守卫：没有 headers 的用例行为不变（别把默认注入路径改坏）。"""
+    from app.core.config import get_settings
+
+    execution = get_settings().execution
+    monkeypatch.setattr(execution, "auth_enabled", True)
+    monkeypatch.setattr(execution, "auth_token_header", "Authorization")
+    monkeypatch.setattr(execution, "auth_token_prefix", "Bearer ")
+    case = TestCase(
+        id=83,
+        name="default",
+        method="GET",
+        path="/x",
+        operation_id="op",
+        expected_status=200,
+        status="active",
+    )
+    src = render_test_file(case)
+    compile(src, "<t>", "exec")
+    assert "'Authorization': 'Bearer ' + token" in src

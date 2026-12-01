@@ -40,7 +40,10 @@ execution:
   executor: local                     # 执行器：local=平台子进程跑 pytest；jenkins=投递 Jenkins 并回读 JUnit
   workspace_dir: .workspace           # 动态测试文件 / report.xml / HTML 报告
   base_url: http://127.0.0.1:8088/api # 被测系统：票多星票务平台 bookingAPI（本地后端，context-path=/api）
-  pytest_timeout: 300                 # subprocess 超时阈值（来自 config，禁止硬编码）
+  pytest_timeout: 300                 # 整个 pytest 子进程的预算（subprocess communicate 超时；来自 config，禁止硬编码）
+  request_timeout: 15                 # 单条 HTTP 请求超时（含登录）。why 必须小于 pytest_timeout：
+                                      # 混用会让一个挂起接口吃光整个任务预算，剩余用例一个不跑，
+                                      # 最终错报成「任务超时」而掩盖真实原因
   command_whitelist: [python, python3*, pytest] # run_cmd 白名单；* 尾缀=前缀匹配（兼容 Linux/Docker 的 python3.12）
   # 被测系统鉴权适配（auth_enabled 时执行层自动登录取 token 注入请求头；凭证走 .env 的 env 名引用）
   # 示例为票多星 bookingAPI（管理员登录 /admin/login，JWT 经 Authorization: Bearer <token> 注入）；

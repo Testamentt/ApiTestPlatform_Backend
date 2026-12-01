@@ -8,8 +8,11 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterable
 from datetime import UTC, datetime
+
+from sqlalchemy import update
 
 from app.celery_app import celery_app
 from app.core.config import get_settings
@@ -19,6 +22,20 @@ from app.models.generation_task import GenerationTask
 from app.models.task import Task
 from app.services.dispatcher import revoke_task
 from app.utils.subprocess_util import kill_process_tree
+
+# why 可选依赖：psutil 不在依赖清单里（不为一个存活校验新增运行时依赖），
+# 装了就用它精确判进程创建时间，没装则 Linux 走 /proc、其它平台降级为「不可判定」。
+try:  # pragma: no cover - 取决于环境是否安装
+    import psutil as _psutil
+except ImportError:  # pragma: no cover
+    _psutil = None
+
+# Linux 的时间戳精度：/proc/<pid>/stat 的 starttime 以 clock tick 计。
+# why 用 os.sysconf 而不是硬编码 100：不同架构（含部分 ARM）每 tick 的取值不同。
+try:
+    _CLK_TCK = os.sysconf("SC_CLK_TCK")
+except (AttributeError, ValueError, OSError):  # pragma: no cover - 非 POSIX 平台
+    _CLK_TCK = 100
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +65,119 @@ def pending_allowance_seconds(
     `base_timeout + Σ(前序任务超时)`。前面没任务时退化为全局值（孤儿判定语义不变）。
     """
     return float(base_timeout + sum(max(0, int(t or 0)) for t in ahead_timeouts))
+
+
+def _kill_pid_if_alive(pid: int | None, started_at: datetime | None, task_id: int) -> None:
+    """杀进程树前做「这个 pid 还属于我们那次执行吗」的存活校验。
+
+    why 不能只凭库里的 pid 直接杀：pid 是 Worker 崩溃前写进库的，而 OS 会回收并复用 pid。
+    到了扫描时刻，同一个数字可能已经属于任意无关进程——直接 kill_process_tree 会把
+    那个进程连同整个进程组一起做掉（POSIX 的 killpg 尤其危险）。
+    判据用「进程启动时间不早于任务开始时间」：真实子进程必然在 task.started_at 之后才起，
+    被复用的 pid 通常属于更早的进程；拿不到启动时间（权限/平台差异）时保守放行——
+    宁可漏杀交给状态扭转兜底，也不能误杀无关进程。
+    """
+    if not pid:
+        return
+    if started_at is not None:
+        proc_start = _process_create_time(pid)
+        if proc_start is not None and proc_start < started_at:
+            logger.warning(
+                "跳过杀树：pid %s 的进程启动于 %s，早于任务 %s 的开始时间 %s，"
+                "判定为 pid 复用（无关进程，不杀）",
+                pid,
+                proc_start,
+                task_id,
+                started_at,
+            )
+            return
+    kill_process_tree(pid)
+
+
+def _process_create_time(pid: int) -> datetime | None:
+    """取进程创建时间（UTC naive）；取不到返回 None。跨平台尽力而为。"""
+    try:
+        if _psutil is not None:
+            return datetime.fromtimestamp(_psutil.Process(pid).create_time(), UTC).replace(
+                tzinfo=None
+            )
+    except Exception:  # noqa: BLE001  # 进程已退出 / 无权限 → 交给下面的平台分支或放行
+        return None
+    # 无 psutil 时的 Linux 兜底：/proc/<pid>/stat 第 22 字段是开机后的启动时钟滴答
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+            fields = fh.read().rsplit(")", 1)[1].split()
+        start_ticks = int(fields[19])  # 第 22 字段（前面已切掉 pid 与 comm）
+        with open("/proc/stat", encoding="utf-8") as fh:
+            btime = next(int(ln.split()[1]) for ln in fh if ln.startswith("btime"))
+        return datetime.fromtimestamp(btime + start_ticks / _CLK_TCK, UTC).replace(tzinfo=None)
+    except Exception:  # noqa: BLE001  # 非 Linux / 权限不足 → 视为不可判定
+        return None
+
+
+def _reclaim_stale(session, stale, pending, stale_gen, now: datetime) -> None:
+    """把超时任务迁到 failed 终态——全部用条件更新，不用无条件赋值。
+
+    why 条件更新：扫描器在「判定超时」与「写回终态」之间有一段时间窗（还要先杀进程树），
+    期间 Worker 可能刚好把同一个任务写成 SUCCESS 并提交。无条件 `t.status = FAILED`
+    会把那次成功覆盖掉——表现为「报告里全绿、任务列表却是红色 failed」，而且
+    result_summary 仍是成功结果、status 却是 failed，后续 retry 会重跑一次。
+    这与执行层 `_fail` / `_finish_success` 用的是同一套口径：
+    影响行数 0 表示状态已被别人改过，跳过并留日志。
+    """
+    for task in stale:
+        result = session.execute(
+            update(Task)
+            .where(Task.id == task.id, Task.status == TaskStatus.RUNNING.value)
+            .values(
+                status=TaskStatus.FAILED.value,
+                error_stage="timeout",
+                error_msg=f"running 超时，强杀于 {now}",
+                finished_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            logger.info(
+                "task %s 扫描期间已不是 running（可能刚成功/被取消），跳过超时回收", task.id
+            )
+    for task, allowance in pending:
+        result = session.execute(
+            update(Task)
+            .where(Task.id == task.id, Task.status == TaskStatus.PENDING.value)
+            .values(
+                status=TaskStatus.FAILED.value,
+                error_stage="pending_timeout",
+                error_msg=(
+                    f"排队超过 {allowance:.0f}s（含前序任务超时预算）未被 Worker 领取，"
+                    f"回收于 {now}（可人工重试）"
+                ),
+                finished_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            logger.info("task %s 扫描期间已被领取（非 pending），跳过排队孤儿回收", task.id)
+            continue
+        # 消息仍在 broker：撤销避免 Worker 领取后空跑（best-effort，失败只告警）
+        revoke_task(task.celery_task_id)
+    for task in stale_gen:
+        result = session.execute(
+            update(GenerationTask)
+            .where(
+                GenerationTask.id == task.id,
+                GenerationTask.status == GenerationStatus.RUNNING.value,
+            )
+            .values(
+                status=GenerationStatus.FAILED.value,
+                error_stage="timeout",
+                error_msg=f"running 超时，强杀于 {now}",
+                finished_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            logger.info("生成任务 %s 扫描期间已离开 running，跳过超时回收", task.id)
 
 
 @celery_app.task(name="scan_stale_tasks")
@@ -102,47 +232,24 @@ def scan_stale_tasks() -> int:
             session.expunge_all()  # 脱离 Session，供事务关闭后引用其已加载字段
     # 短事务分界：先关事务再杀进程树——禁止持 DB Session 期间调 subprocess
     for task in stale:
-        if task.pid:
-            kill_process_tree(task.pid)  # 读 DB 写入的 pid 杀整棵树（权威清理；pid 缺失跳过）
+        # why 传 started_at 做存活校验：pid 是 Worker 崩溃前写进库的，而 pid 会被 OS 回收给
+        # 任意进程。只凭库里的数字杀树，可能把「恰好同号的无关进程」连同整个进程组一起杀掉
+        # （POSIX 的 killpg 尤其危险）。校验不通过时只告警不杀，交给后面的条件更新落终态。
+        _kill_pid_if_alive(task.pid, task.started_at, task.id)
     if stale or stale_gen or pending:
         with SessionLocal() as session:
-            for task in stale:
-                t = session.get(Task, task.id)
-                if t is None:
-                    continue
-                t.status = TaskStatus.FAILED.value
-                t.error_stage = "timeout"
-                t.error_msg = f"running 超时，强杀于 {now}"
-                t.finished_at = now
-            for task, allowance in pending:
-                t = session.get(Task, task.id)
-                if t is None:
-                    continue
-                t.status = TaskStatus.FAILED.value
-                t.error_stage = "pending_timeout"
-                t.error_msg = (
-                    f"排队超过 {allowance:.0f}s（含前序任务超时预算）未被 Worker 领取，"
-                    f"回收于 {now}（可人工重试）"
-                )
-                t.finished_at = now
-                revoke_task(t.celery_task_id)  # 消息仍在 broker：撤销避免 Worker 领取后空跑
-            for task in stale_gen:
-                t = session.get(GenerationTask, task.id)
-                if t is None:
-                    continue
-                t.status = GenerationStatus.FAILED.value
-                t.error_stage = "timeout"
-                t.error_msg = f"running 超时，强杀于 {now}"
-                t.finished_at = now
+            _reclaim_stale(session, stale, pending, stale_gen, now)
             try:
                 session.commit()
             except Exception:
                 session.rollback()
                 raise
+    total = len(stale) + len(pending) + len(stale_gen)
+    if total:
         logger.info(
             "scan_stale_tasks: 迁移 %s 个执行任务(running) + %s 个排队孤儿(pending) + %s 个生成任务为 failed",
             len(stale),
             len(pending),
             len(stale_gen),
         )
-    return len(stale) + len(pending) + len(stale_gen)
+    return total

@@ -23,6 +23,11 @@ from app.schemas.assertion import AssertionItem
 # docker-compose 里的既有约定同名同义：同一个变量既改平台配置，也改生成产物的执行目标。
 _BASE_URL_ENV = "TESTPLATFORM_EXECUTION_BASE_URL"
 
+# 用例 headers 里引用「真实 token」的占位符。why 需要它：schema 只允许占位符形态的值
+# （不许填真凭据），但「用自定义头名携带真实 token」是真实场景（不同网关用不同的头名）。
+# 运行时把该占位符替换成 conftest 的 session token——凭证仍不落生成文件。
+_TOKEN_PLACEHOLDER = "<TOKEN>"
+
 # why：点路径取值函数随用例文件生成（每个文件自包含，pytest 按模块独立收集）；
 # 数字段取数组下标，dict 取键，取不到/非容器一律返回 None——字段断言失败而非 error，
 # 保证非 JSON 响应（如 500 HTML 页）下断言消息仍可读
@@ -89,7 +94,10 @@ def _render_assertion_stmts(case) -> tuple[list[str], bool]:
 def render_test_file(case) -> str:
     ex = get_settings().execution
     base_url = ex.base_url
-    timeout = ex.pytest_timeout
+    # why 用 request_timeout 而不是 pytest_timeout：前者是「单条 HTTP 请求」的超时（15s 量级），
+    # 后者是「整个 pytest 子进程」的预算（300s 量级）。两者混用会让一个挂起的接口
+    # 吃光整个任务预算——第一条用例就把 300s 用完，剩余用例一个不跑，最终错报成任务超时。
+    timeout = ex.request_timeout
     params = case.params or {}
     body = case.body
     # why：case.name 只进「文件头注释」且必须 repr——它允许换行/引号/#，
@@ -102,6 +110,12 @@ def render_test_file(case) -> str:
     # 而落到非 positive 分支。`or` 把「属性缺失」与「属性为 None」统一收敛为 positive——
     # 这是存量行为不变的根据。
     case_type = getattr(case, "case_type", None) or CaseType.POSITIVE
+    # why 先解析用例自带的 headers：它是「用数据表达前置条件」的逃生口——
+    # 允许某条用例显式声明自己的鉴权头（配合 case_type 表达非默认凭证场景）。
+    # 此前这一列被模型、schema 与 24 行白名单完整定义，却从未被渲染层读取过：
+    # 写进去能存、能读、能过校验，就是不生效，调用方会误以为请求头已按声明发出。
+    # 现修：headers 非空时覆盖执行层的默认鉴权头（键与值都来自用例，键已过白名单）。
+    case_headers: dict[str, str] = dict(getattr(case, "headers", None) or {})
     if case_type == CaseType.ANONYMOUS:
         # why：匿名用例不注入任何鉴权头（验「未登录应被拒」）。签名必须是 ()——
         # 若沿用 (token)，pytest 会先跑 conftest 的 session 登录 fixture 并成功登录，
@@ -123,6 +137,26 @@ def render_test_file(case) -> str:
             f"timeout={timeout})\n"
         )
         signature = "()"
+    elif case_headers:
+        # why 用例显式声明了 headers：以它为准，不再注入执行层默认头。
+        # 值来自 schema 白名单（占位符或纯字母枚举），!r 进字面量无注入面。
+        # 值为 <TOKEN> 占位符时在运行时替换成 session fixture 取到的真实 token——
+        # 这样「用自定义头名携带真实凭证」也能表达，且凭证不落生成文件。
+        if any(_TOKEN_PLACEHOLDER in v for v in case_headers.values()):
+            signature = "(token)"
+            # why 逐项替换而不是整表 format：避免值里其它花括号被误当占位符。
+            headers_src = (
+                f"    heads = {case_headers!r}\n"
+                f"    heads = {{k: (v.replace({_TOKEN_PLACEHOLDER!r}, token) "
+                f"if {_TOKEN_PLACEHOLDER!r} in v else v) for k, v in heads.items()}}\n"
+            )
+        else:
+            signature = "()"
+            headers_src = f"    heads = {case_headers!r}\n"
+        request_line = (
+            headers_src + f"    r = httpx.request({case.method!r}, url, params={params!r}, "
+            f"json={body!r}, headers=heads, timeout={timeout})\n"
+        )
     elif ex.auth_enabled:
         # why：被测系统需要登录态时，token 由 workspace conftest 的 session fixture 提供，
         # 用例文件只引用 fixture——登录细节/凭证不进用例，AI 生成链路对 headers 无感知。
@@ -182,7 +216,9 @@ def render_conftest() -> str:
         f"PASSWORD_ENV = {ex.auth_password_env!r}\n"
         f"TOKEN_FIELD = {ex.auth_token_field!r}\n"
         f"PASSWORD_ENCODING = {ex.auth_password_encoding!r}\n"
-        f"LOGIN_TIMEOUT = {ex.pytest_timeout!r}  # 来自 config 的 pytest_timeout\n"
+        # why 登录也用单请求超时：登录接口挂住时应当快速失败并给出「未获取到 token」，
+        # 而不是占满整个任务预算后表现为「执行超时」
+        f"LOGIN_TIMEOUT = {ex.request_timeout!r}  # 来自 config 的 request_timeout（单请求超时）\n"
         "\n\n"
         '@pytest.fixture(scope="session")\n'
         "def token():\n"

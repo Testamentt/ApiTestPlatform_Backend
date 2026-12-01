@@ -76,7 +76,7 @@ LLM 服务不可用或响应超时，任务落 FAILED 并保留进度快照；�
 Web 服务与执行引擎进程隔离：同步调用 pytest 曾让超时率达 30% 以上；任务状态以 DB 为单一事实源，Worker 重启后任务不丢。
 
 - 任务队列解耦：Celery + Redis 削峰。`POST /tasks` 立即返回 202 + `{code, message, data}`，任务 id 在 `data.id`（不是 `task_id`）；前端轮询至终态，Web 进程零阻塞。
-- 超时强杀：任务级超时默认 300 s（接口可配），以 subprocess `communicate(timeout)` 为准；Windows 用 `taskkill /T`、POSIX 用 `killpg` 杀整棵树。
+- 超时强杀：任务级超时默认 300 s（接口可配），以 subprocess `communicate(timeout)` 为准；Windows 用 `taskkill /T`、POSIX 用 `killpg` 杀整棵树。单条 HTTP 请求的超时独立配置（`execution.request_timeout`，默认 15 s）——两者混用会让一个挂起的接口吃光整个任务预算，剩余用例一个不跑，最终错报成任务超时。
 - 僵尸任务回收：`scan_stale_tasks` 以 DB 为权威状态，回收 `running` 超时与 `pending` 排队孤儿；周期由 **Celery Beat** 触发（`celery.stale_scan_interval` 默认 60 s，置 0 关闭），Worker 启动时再补扫一次。`pending` 判定按队列位置放宽（基础 `celery.pending_timeout` 600 s + 前序任务超时预算），solo 串行下正常排队不会被误杀；`pending` 任务可取消（`POST /tasks/{id}/cancel`），失败任务可人工重试。Beat 是独立进程（compose 的 `beat` 服务、`scripts\start_beat.bat`），只发调度消息不执行任务，与 Worker 分开重启。
 - 执行器可切换：`execution.executor=local` 由平台起 pytest 子进程（默认，行为与拆分前一致），`=jenkins` 改为投递 Jenkins 构建并回读 JUnit。编排层只依赖 `app/services/executors/` 的协议与 `get_executor` 工厂，状态机与事务边界不感知报告来自本地文件还是 Jenkins 制品；两种实现对外只回「汇总 + 逐用例 + `build_url`」。
 - Jenkins 边界：`app/utils/jenkins_client.py` 是唯一 HTTP 封装（CSRF crumb + 会话；`buildWithParameters` 传 `TASK_ID` / `CASE_IDS` / `BASE_URL` → 队列 → 轮询 → 下载制品），超时全部来自 `jenkins.*`，API token 只从 `.env` 的变量名读取，不拼 URL、不入日志。设计上只做轮询回读、不做入站回调：平台不必对外开放端口，凭据与签名面收敛；失败按 `JENKINS_NOT_CONFIGURED` / `JENKINS_UNAVAILABLE` / `JENKINS_TRIGGER_FAILED` / `JENKINS_HTTP_ERROR` / `JENKINS_BUILD_CANCELLED` / `JENKINS_TIMEOUT` / `JENKINS_NO_REPORT` / `JENKINS_REPORT_INVALID` 分级落 `error_stage`。
@@ -95,7 +95,7 @@ CI 的每个 job 都设有 fail-under 阈值，不达标即拦截合入；测试
 - 标准报告产物：一次 pytest 同时产 `reports/junit.xml`（逐用例）、`reports/coverage.xml` + `coverage.json` + `reports/htmlcov`（覆盖率趋势、行级明细与逐文件门禁输入）、`reports/allure-results`（Allure 测试结果）。这几类都是流水线可直接消费的交换格式，报告因此有「页面」与「制品」两种读法。
 - 发布与归档：Actions 侧用 `EnricoMi/publish-unit-test-result-action` 把逐用例结果发到 Checks / PR 注释，`upload-artifact` 归档 `reports/`（保留 14 天）；Jenkins 侧 `junit` + `recordCoverage` + `publishHTML`（coverage HTML）+ `allure` + `archiveArtifacts`（`reports/**`）。构建失败同样挂报告，构建页可直接点开红用例。
 - 报告层不判门禁：发布步骤带 `hashFiles` 守卫与 `continue-on-error`，Jenkins 的 `recordCoverage` 包 `fileExists`、Allure 步骤包 `try/catch`。收集期崩溃时不产 `junit.xml`，这些守卫让「报告发布失败」不会伪装成「测试失败」，也不把已通过的测试判红。
-- 门禁实测（2026-12-07 本地全量复跑，**本文是唯一数字来源**）：`pytest` **593 passed / 33 deselected**；`33 deselected` = 4 条仅 `slow` 的 e2e + 29 条 `eval`（评估集）。`slow` 单列跑 `pytest -m "slow and not eval"` = 4 条（3 passed / 1 skipped，无 LLM key 时跳过真 LLM 那条）；评估集拆两档：`-m "eval and not slow"` = 20 条（进 CI 默认门禁，无 key 也全绿）与 `-m eval` = 29 条（有 key 全绿约 85s、成本约 $0.023/轮；无 key 时 20 passed / 9 skipped）。覆盖率同批实测：全项目 **93.82%**、核心模块 25 个文件逐文件全过 80，门禁阈值 88 / 逐文件 80。`ruff check` / `ruff format --check` 与 `scripts/doc_check.py`、`scripts/doc_hygiene.py`、`scripts/encoding_check.py`、`scripts/check_lock.py` 全绿。覆盖率随用例数变化，引用时以同一次 CI run 的 `reports/coverage.xml` 为准。
+- 门禁实测（2026-12-07 本地全量复跑，**本文是唯一数字来源**）：`pytest` **613 passed / 33 deselected**；`33 deselected` = 4 条仅 `slow` 的 e2e + 29 条 `eval`（评估集）。`slow` 单列跑 `pytest -m "slow and not eval"` = 4 条（3 passed / 1 skipped，无 LLM key 时跳过真 LLM 那条）；评估集拆两档：`-m "eval and not slow"` = 20 条（进 CI 默认门禁，无 key 也全绿）与 `-m eval` = 29 条（有 key 全绿约 85s、成本约 $0.023/轮；无 key 时 20 passed / 9 skipped）。覆盖率同批实测：全项目 **93.70%**、核心模块 25 个文件逐文件全过 80，门禁阈值 88 / 逐文件 80。`ruff check` / `ruff format --check` 与 `scripts/doc_check.py`、`scripts/doc_hygiene.py`、`scripts/encoding_check.py`、`scripts/check_lock.py` 全绿。覆盖率随用例数变化，引用时以同一次 CI run 的 `reports/coverage.xml` 为准。
 - 真实 Jenkins 验证：在与 `Jenkinsfile` 等价的 Windows job 上跑完 build #7 / #8（SUCCESS，当时 368 passed / 4 deselected），`junit` 收 368 条用例，coverage 趋势页与 `Allure Report` 页均返回 200，`allure-results` / `allure-report` / `junit.xml` / `coverage.xml` / `htmlcov` 全部进构建归档。这是「在真实 Jenkins 上完成过一次完整验证」，不等于生产集成；仓库内 `Jenkinsfile` 走 `sh` 与 `.venv/bin`，需要 Linux agent，跨机器复现还取决于 Jenkins 插件与 Allure 工具链配置。
 - 接口鉴权防护：HTTPBearer 统一依赖注入，无凭证返回 401、凭证错误返回 403；`/health` 免鉴权作探针。
 - 生产防呆（默认 token / 接口清单）：`api_token` 的 dev 默认值 `testplatform-dev-token` 是仓库里公开的字符串，因此启动时**无条件打 CRITICAL 告警**，并在 `security.allow_insecure_defaults=false` 时**直接拒绝启动**——照 `docker compose up` 起的环境默认只绑 `127.0.0.1`（见 compose 的 ports），要对外暴露需同时覆盖 token 并关掉该开关。`docs_enabled=false` 现在同时关掉 `/docs`、`/redoc` **与 `/openapi.json`**：此前只关前两个，接口清单、参数 schema 与鉴权方案仍可匿名拉取，属「以为关了其实没关」的假加固。
@@ -170,7 +170,7 @@ stateDiagram-v2
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `pytest -q` | 后端测试门禁（单元 / 接口 / 任务），2026-12-07 实测 593 passed / 33 deselected |
+| `pytest -q` | 后端测试门禁（单元 / 接口 / 任务），2026-12-07 实测 613 passed / 33 deselected |
 | `pytest -m slow` | 慢测试 / e2e 冒烟（CI 单独 job，不随默认门禁） |
 | `pytest -m slow tests/e2e/test_real_full_chain.py -s` | 真实全链路 e2e：真 LLM（配置里的 OpenAI 兼容端点）+ 真 pytest 子进程 + 真 HTTP；进程级用 `REAL_E2E_PROCESS=1`（见下） |
 | `pytest --junitxml=reports/junit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/htmlcov` | 本地复现 CI 报告产物（先建 `reports/`；JUnit + coverage XML/HTML）。Allure 结果由 `--alluredir=reports/allure-results --clean-alluredir` 产出，该参数由 `dev` extras 中的 `allure-pytest` 提供（`pip install -e ".[dev]"` 已包含，本地可完整复现 CI/Jenkins 的同一套产物） |
@@ -239,7 +239,7 @@ celery -A app.celery_app:celery_app beat
 启动后验证：
 
 - Swagger UI 界面：`http://127.0.0.1:8000/docs`（右上角 Authorize，token 默认 `testplatform-dev-token`）
-- 健康探针：`http://127.0.0.1:8000/health`
+- 健康探针：`http://127.0.0.1:8000/health`（返回 db / redis / **worker** / queue_depth；Worker 缺席是「任务永远 pending 但探针全绿」的典型盲区，故单独探测并只判 degraded）
 
 免装环境时可用 Docker 起后端全栈（替代步骤 1~6，内置 mock 服务，全离线可复现）：
 

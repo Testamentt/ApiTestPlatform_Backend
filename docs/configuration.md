@@ -90,7 +90,8 @@ def get_settings() -> Settings:
 | execution.executor | local | 执行器选择：`local`=平台起 pytest 子进程；`jenkins`=投递 Jenkins 并回读 JUnit（见 §2.10） |
 | execution.workspace_dir | .workspace | 按任务隔离的工作目录：动态测试文件 / report.xml / HTML 报告；Jenkins 执行时回读的制品落 `jenkins-junit.xml` |
 | execution.base_url | http://127.0.0.1:8088/api | 被测接口 base_url。代码、`settings.example.yaml` 与 `.env.example` 默认都指向票多星票务平台 bookingAPI 本地后端（Java/Spring Boot，context-path=`/api`）；离线演示改用票多星兼容 mock `http://127.0.0.1:9999/api`（`scripts/mock_target.py`）；compose 用 `http://mock:9999/api` 全离线（多环境表尚未建模，切换靠 env 覆盖） |
-| execution.pytest_timeout | 300 | 默认 subprocess 超时阈值（任务级 `timeout_seconds` 缺省时使用；来自 config，禁止硬编码） |
+| execution.pytest_timeout | 300 | 整个 pytest 子进程的预算（任务级 `timeout_seconds` 缺省时使用；`run_cmd` 的 communicate 超时；来自 config，禁止硬编码） |
+| execution.request_timeout | 15 | **单条 HTTP 请求**的超时（含登录请求）。why 必须与 `pytest_timeout` 分开：此前渲染层把 300s 直接塞进每条用例的 httpx request，被测系统只要有一个接口挂住，第一条用例就吃光整个任务预算、剩余用例一个不跑，最终落 `SUBPROCESS_TIMEOUT`——用户看到「执行超时」，真实原因（单接口不响应）被完全掩盖 |
 | execution.command_whitelist | [python, python3*, pytest] | run_cmd 命令白名单；`*` 尾缀表示前缀匹配（兼容 Linux/Docker 的 `python3.12`） |
 | execution.auth_enabled | false | 被测系统鉴权适配开关：true 时执行层在 workspace 生成登录 conftest（session fixture 登录取 token 注入请求头，N 条用例只登 1 次）。票多星 bookingAPI 的受保护接口需要登录态，接入时在 `config/settings.yaml` 设为 true |
 | execution.auth_login_path | /admin/login | 登录接口路径（与 base_url 同源拼接）。bookingAPI 另有普通用户登录 `/user/login`，按用例面向的账号体系统一选择 |
@@ -203,6 +204,7 @@ TESTPLATFORM_CELERY_QUEUE=testplatform                 # 队列名即环境命�
 # _merge_env_overrides 拆成 section=base，而 Settings 是 extra="forbid"，平台启动即 ValidationError。
 TESTPLATFORM_EXECUTION_BASE_URL=http://127.0.0.1:8088/api
 TESTPLATFORM_EXECUTION_PYTEST_TIMEOUT=300
+TESTPLATFORM_EXECUTION_REQUEST_TIMEOUT=15                 # 单请求超时（含登录），须远小于上者
 # 执行器：local=平台子进程跑 pytest（默认）；jenkins=投递 Jenkins 并回读 JUnit
 TESTPLATFORM_EXECUTION_EXECUTOR=local
 # 被测系统登录凭证（execution.auth_enabled 时使用；密钥只放 .env）

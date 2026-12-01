@@ -83,7 +83,14 @@ class ExecutionSettings(BaseModel):
     workspace_dir: str = ".workspace"
     # 被测系统：票多星票务平台（bookingAPI，Spring Boot，context-path=/api）
     base_url: str = "http://127.0.0.1:8088/api"
+    # 整个 pytest 子进程的预算（任务级兜底）——由 run_cmd 的 communicate(timeout) 执行。
     pytest_timeout: int = 300
+    # 单条 HTTP 请求的超时（含登录请求）。why 必须与 pytest_timeout 分开：
+    # 此前渲染层把 pytest_timeout（300s）直接塞进每条用例的 httpx request，导致被测系统
+    # 只要有一个接口挂住，第一条用例就吃光整个任务预算，剩余用例一个都不跑，
+    # 最终落 SUBPROCESS_TIMEOUT——用户看到"执行超时"，真实原因（单接口不响应）被完全掩盖。
+    # 单请求超时应当远小于任务预算，让挂起的接口快速失败，其余用例照常执行。
+    request_timeout: int = 15
     # why=含 python3*：代码默认须与 settings.example.yaml 契约对齐——新环境无 settings.yaml 时
     # （如容器内未挂配置）Linux/Docker 的 sys.executable=python3.12 才能过白名单
     command_whitelist: list[str] = ["python", "python3*", "pytest"]

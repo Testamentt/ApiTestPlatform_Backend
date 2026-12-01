@@ -67,7 +67,7 @@
 
 | Method | Path | 作用 | 响应 |
 | :--- | :--- | :--- | :--- |
-| GET | `/api/v1/health` | 健康检查（免鉴权） | `{status, db, redis}` |
+| GET | `/api/v1/health` | 健康检查（免鉴权） | `{status, db, redis, worker, queue_depth}` |
 | GET | `/api/v1/cases` | 用例列表（分页 + `status`/`method`/`operation_id`/`keyword` 过滤） | 分页用例 |
 | POST | `/api/v1/cases` | 创建用例（operation_id 必填） | 201 用例 |
 | GET | `/api/v1/cases/{case_id}` | 用例详情 | 用例 |
@@ -171,7 +171,12 @@
 
 ### 3.3 健康检查 `/api/v1/health`
 
-`{status: "ok"|"degraded", db: "up"|"down", redis: "up"|"down"}`。任一依赖 down 时 `status="degraded"`（HTTP 仍 200，探针按 body 判级）。不做鉴权，供部署探针使用。
+`{status: "ok"|"degraded", db: "up"|"down", redis: "up"|"down", worker: "up"|"down"|"skipped", queue_depth: int|null}`。任一依赖 down 时 `status="degraded"`（HTTP 仍 200，探针按 body 判级）。不做鉴权，供部署探针使用。
+
+- `worker`：本系统最典型的故障态是「Worker 挂了、任务永远 pending，而 db/redis 都正常」——此前 `/health` 只探 db 与 redis，这种情况一直报 `ok`，没有任何探针会报警。该字段用 `celery.control.ping(timeout=1)` 判定，结果缓存 20s：探针高频调用时不重复广播（Worker 缺席时 ping 要等到超时才返回，逐次真探会把探活用成新的故障源）。
+- `worker="skipped"`：`task_always_eager` 形态（测试与单进程部署）没有独立 Worker 可探，不参与健康判定。
+- `worker="down"` 只降级判 `degraded` 而不判整体不可用：Web API 仍能读写用例、查询历史任务，只有「提交新任务」受影响；判成整体不可用会让负载均衡摘掉一个其实能服务的实例。
+- `queue_depth`：默认队列（`celery.queue`）的待执行消息数。持续上升且 `worker="down"` 即为派发侧故障的确定信号。取不到时为 `null`，不参与判定。
 
 ### 3.4 解析与影响分析（纯规则同步）
 

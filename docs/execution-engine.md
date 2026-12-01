@@ -105,7 +105,12 @@ scan_stale_tasks():
   stale = [t for t in running if started_at and (now - started_at).total_seconds() > threshold]
   for t in stale:
     1. kill_process_tree(t.pid)   # 读 DB 写入的 pid，权威清理（Windows taskkill /T；POSIX killpg）
+       # why 先校验：pid 会被 OS 回收复用到无关进程，只凭库里的数字杀树可能误杀整棵无关进程树。
+       # 判据「进程启动时间不早于 t.started_at」；拿不到启动时间时保守放行（宁可漏杀交给状态扭转兜底）
     2. 迁移 failed，error_stage='timeout'，error_msg=被杀时间
+       # why 条件更新（WHERE status='running'）：扫描器在「判定超时」与「写回终态」之间有时间窗，
+       # 期间 Worker 可能刚好写成 success。无条件赋值会覆盖掉成功（报告全绿、列表却红）。
+       # 影响行数 0 表示状态已被别人改过，跳过并留日志。
   # PENDING 孤儿：消息入队却无人领取（broker 丢消息/Worker 长期缺席/队列被清）
   # 计时用 updated_at —— 重试会把老行重置为 pending，用 created_at 会立刻误杀刚重试的任务
   # 阈值按队列位置放宽：allowance = celery.pending_timeout + Σ(队首到本任务之前的 timeout_seconds)

@@ -40,6 +40,7 @@
 | 2026-11-11 至 11-12 · 测试报告标准化与 Jenkins 集成 | 完成 | 两仓库 CI 产出并发布 JUnit / coverage / Allure 报告 + 参数化 `Jenkinsfile` + 执行器抽象（local/jenkins）+ Beat 周期回收 + 真实全链路 e2e | 真实 Jenkins build #7/#8 SUCCESS（368 passed / 4 deselected），Allure 页 200，平台冒烟回读 40,182 字节制品 |
 | 2026-11-17 · 用例前置条件与生成度量 | 完成 | `case_type` 四态渲染 + 两列与三列两次迁移 + 生成度量（采纳率/编辑率/`partial`）+ `tests/eval/` 质量评估集 + `requires_auth` 贯通生成链路（`parse_openapi` 提取鉴权声明 → prompt → 落库）+ 依赖锁五项门禁 | `pytest` 568 passed / 33 deselected；覆盖率 93.39% / 核心 93.78%（当时口径）；`-m eval` 有 key 29 passed、`case_type` 分布 positive 30 / anonymous 6 / invalid_token 4 / missing_resource 1 / 9 skipped；`check_lock` 5/5、四道门禁全绿 |
 | 2026-12-07 · 审计驱动的缺陷修复与门禁加固 | 完成 | 三条确定性缺陷（confirm 把 path 参数误当 body 必填 / 影响分析指纹漏 method+path / 前端不消费 `partial`·`timed_out`）+ 生产防呆（`openapi.json` 随 docs 关闭、默认 token CRITICAL 告警与严格模式、compose 只绑回环）+ 门禁加固（评估集离线用例进 CI、覆盖率逐文件判定、前端 70% 覆盖率门槛与构建期凭证断言） | `pytest` 593 passed / 33 deselected；全项目覆盖率 93.82%；`check_core_coverage.py` 25 文件全过 80；前端 83 passed、覆盖率 73.31%；新增 27 条测试（含反向守卫） |
+| 2026-12-07 · 健壮性批次 | 完成 | 僵尸回收条件更新（防覆盖刚成功的任务）+ 杀树前 pid 存活校验（防误杀复用号位）+ `execution.request_timeout` 与任务预算分离 + `test_cases.headers` 从死数据改为真生效 + `/health` 补 Worker 探活与队列积压 | `pytest` 613 passed / 33 deselected；覆盖率 93.70%；新增 20 条测试（竞态用例已用注入无条件赋值验证会红） |
 
 ## 4. 演示路径
 

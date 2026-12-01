@@ -264,7 +264,14 @@
 
 ## 待提交 / 待跟进
 
-- [x] **2026-12-07 全量复跑口径（当前有效）**：`pytest` 593 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.82%**、核心模块 25 个文件逐文件全过 80、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
+- [x] **2026-12-07 健壮性批次（僵尸回收竞态 / pid 复用 / 超时分离 / headers 生效 / Worker 探活）**：
+  ① 僵尸回收改条件更新——扫描器在「判定超时」与「写回终态」之间有时间窗，期间 Worker 可能刚好写成 success，无条件赋值会把那次成功覆盖成 `failed(timeout)`（报告全绿、列表却红，且 `result_summary` 仍是成功结果）。改用 `UPDATE ... WHERE status='running'` + `rowcount` 判定，与执行层 `_fail`/`_finish_success` 同一口径；生成任务同样处理。
+  ② 杀树前校验 pid 存活——pid 是 Worker 崩溃前写进库的，会被 OS 回收复用；只凭库里的数字 `kill_process_tree` 可能误杀无关进程树（POSIX 的 `killpg` 尤其危险）。判据「进程启动时间不早于 `started_at`」，拿不到启动时间时保守放行。
+  ③ 新增 `execution.request_timeout`（默认 15s）——此前渲染层把 `pytest_timeout`（300s）塞进每条 httpx 请求与登录请求，一个挂起接口就吃光整个任务预算，剩余用例一个不跑，最终错报 `SUBPROCESS_TIMEOUT`。
+  ④ `test_cases.headers` 从死数据改为真生效——该列有模型字段与 24 行 schema 白名单，渲染层却从未读取，写进去能存能读能过校验就是不生效。现按用例声明渲染请求头，值支持 `<TOKEN>` 占位符在运行时绑定 session fixture（凭证仍不落生成文件）。
+  ⑤ `/health` 增加 `worker` 与 `queue_depth`——Worker 缺席是「任务永远 pending 但探针全绿」的典型盲区，此前完全没有探针会报警。探活结果缓存 20s 防止高频广播；`worker=down` 只判 degraded 不判整体不可用（Web API 仍能服务）。
+  测试：新增 20 条（supervisor 安全 8 / request_timeout 2 / headers 4 / health 6），其中竞态用例已用「注入无条件赋值」验证过会红。`pytest` 593→613，覆盖率 93.70%。
+- [x] **2026-12-07 全量复跑口径（当前有效）**：`pytest` 613 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.70%**、核心模块 25 个文件逐文件全过 80、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
 - [x] **2026-12-07 审计修复批次（P0/P1 + 门禁加固）**：三项确认的确定性缺陷已修——
   ① confirm 链路把必填 path/query 参数误当 body 必填字段（`_extract_contract` 现单独落 `body_required` 键）；
   ② 影响分析的请求侧指纹不含 method/path（显式 `operationId` 的文档下，改动词/改路由被判「无变化」）；
