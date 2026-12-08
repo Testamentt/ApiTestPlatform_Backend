@@ -28,6 +28,10 @@ def get_settings() -> Settings:
 - 密钥只放 `.env`，禁止入库、入日志、入 git；仓库只提交 `.env.example`。
 - 新增配置项三处同步：`app/core/config.py`（字段与默认值）、`config/settings.example.yaml`（契约与注释）、`.env.example`（可覆盖的 env 名与占位值，密钥只写占位符）。缺任何一处，下一轮部署就会在「配置能读但没人知道」或「文档承诺了不存在的键」之间漂移。
 - env 覆盖只支持「一级 section + 一级 field」（`_merge_env_overrides` 按首个 `_` 切分），嵌套 dict（如 `execution.auth_login_body`）只能走 yaml；`jenkins` 段的键全部是扁平标量，因此每个键都能用 `TESTPLATFORM_JENKINS_*` 覆盖。
+- env 值的类型还原**先问目标字段的类型**（`_field_type_hint` 查 `Settings` 字段注解），而不是只按字面形态猜：
+  - `str` 字段原样保留——`TESTPLATFORM_REDIS_PASSWORD=12345678`、`api_token=true` 这类取值必须还是字符串。why：只按形态猜会把纯数字密码转成 `int`，再交给 `str` 字段校验直接 `ValidationError`，**进程起不来**，且报错里回显那个「密码」。
+  - `int` / `float` / `bool` / `list` 字段仍正常解析（数字字段要能从 env 读数字）。
+  - 取不到类型提示（未建模的 section/field）时回退历史形态推断，行为不倒退。
 
 ## 2. 配置字段树（十段）
 
@@ -266,7 +270,7 @@ TESTPLATFORM_SECURITY_RATE_LIMIT_WINDOW_SECONDS=60
 | :--- | :--- | :--- |
 | 数据库 | SQLite（data/platform.db） | SQLite（/app/data/platform.db，named volume 持久化）；切 PostgreSQL：`pip install -e ".[postgres]"` + 改 `database.url`（方言差异已收敛在 `app/core/database.py`） |
 | Redis | 3.2 本地（127.0.0.1:6379） | Redis 7（compose 服务，内网隔离无密码） |
-| Worker | `--pool=solo` | `--pool=solo --concurrency=1`（单写者串行写 SQLite） |
+| Worker | `--pool=solo` | `--pool=solo --concurrency=1`（任务串行执行；SQLite 写并发靠 WAL + busy_timeout 缓解，API 进程同样在写库） |
 | 执行器 | `execution.executor=local`（默认） | 同为默认，可切 `jenkins`（需配好 `jenkins.*` 与 `.env` token，见 §2.10） |
 | base_url | 本地票多星兼容 mock（`http://127.0.0.1:9999/api`）或真实 bookingAPI（`http://127.0.0.1:8088/api`） | 容器内置 mock 服务（`http://mock:9999/api` 全离线）或 env 覆盖真环境；被测系统鉴权经 `execution.auth_*` 适配（Bearer token 前缀走 `execution.auth_token_prefix`） |
 | /docs | 默认开（docs_enabled=true） | 设 `TESTPLATFORM_APP_DOCS_ENABLED=false` 关闭；**同时关掉 `/openapi.json`**，否则接口清单仍可匿名拉取 |

@@ -157,8 +157,15 @@ class ImpactService:
         system = load_fix_hint_system()
         user = render_fix_hint_user(ops)
         start = monotonic()
+        # why 必须传 deadline：fix-hints 跑在**同步 Web 请求线程**里（不是 Celery 任务），
+        # 而 chat_json 不传 deadline 时的最坏耗时是
+        # (connect_timeout 5 + read_timeout 60) × (max_retries+1 = 4) + 退避 1+3+9 ≈ 273 秒，
+        # 期间线程池少一个 worker，点击几次就能把整个 Web 服务拖到不可用。
+        # 预算取 llm.task_timeout_seconds 而不是写死：它与生成链路同源，
+        # 运维调整模型侧预算时这里自动跟随。
+        deadline = monotonic() + get_settings().llm.task_timeout_seconds
         try:
-            parsed, usage = llm.chat_json(system, user, schema=FixHint)
+            parsed, usage = llm.chat_json(system, user, schema=FixHint, deadline=deadline)
         except AppError as e:
             # best-effort 失败置 None，但同样落审计（结构化日志兜底）
             self._write_fix_hint_log(

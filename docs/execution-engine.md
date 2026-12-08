@@ -34,7 +34,7 @@ broker_connection_retry_on_startup = True
 - **solo 池不派发 soft/hard timeout**：celery solo 池不派发时间限制（`concurrency/solo.py` 直接 apply_target），因此 `--pool=solo` 部署下 Celery 层超时不生效，执行任务侧靠 `run_cmd` 自身的 `communicate(timeout)` 兜底；prefork 部署下 handler 真实可达。生成链路没有 subprocess，不存在这层兜底，由任务内 deadline 自守：逐 operation 检查 `llm.task_timeout_seconds`，超时落 `failed(timeout)` 并留进度快照。
 - **重试**：执行任务 `autoretry_for=(瞬时异常,)` + `retry_backoff=True`/`max_retries=settings.celery.max_retries`；生成任务不设 autoretry（LLM 瞬时重试已在 llm_client 内部收敛，Celery 层重跑会重复生成 draft）；业务/参数错误直接 failed。
 - **Beat 与 Worker 读同一份配置**：`beat_schedule` 在 `configure_celery` 里由 Settings 生成（间隔来自 `celery.stale_scan_interval`），Beat 进程与 Worker 用同一个 `celery_app` 实例，口径不会分叉。
-- **单写者**：Windows 本地用 `--pool=solo`（或 `--concurrency=1`）串行化写 SQLite。
+- **串行执行**：Windows 本地用 `--pool=solo`（或 `--concurrency=1`）让任务逐个执行。why 不是「单写者」：API 进程同样在写 SQLite（建任务 / 取消 / 用例增删改），写竞争由 WAL + `busy_timeout(5s)` 缓解；这里收敛的是「同时只跑一个 pytest 子进程」，避免并发执行压垮机器。
 
 ## 3. subprocess 统一封装（run_cmd）
 

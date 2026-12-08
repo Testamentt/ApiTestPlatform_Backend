@@ -17,7 +17,7 @@
 | 命名 / 时间 / 枚举 | `snake_case`；主键统一 `id`；时间存 UTC naive（DB/ORM 生成）；状态列 `StrEnum` + `String` |
 | 状态机 | 顺序迁移 + 显式 if 守卫；失败必须记 `error_stage` 与 `error_msg` |
 
-建表与删除的取舍都以「单机单写、无保留历史数据需求」为前提：create_all 只建不存在的表、不 ALTER 旧表；软删除列会让每条查询都带状态条件，收益不足。代价与升级条件见 §4。
+建表与删除的取舍都以「单库部署、无保留历史数据需求」为前提：create_all 只建不存在的表、不 ALTER 旧表；软删除列会让每条查询都带状态条件，收益不足。代价与升级条件见 §4。
 
 ## 2. 表结构（6 张）
 
@@ -199,7 +199,7 @@ stateDiagram-v2
 
 **当前取舍**：`init_db()` 调 `Base.metadata.create_all(engine)`，main lifespan 启动时同步执行一次（阻塞无妨）；测试库用内存 SQLite + create_all。没有 Alembic 版本目录。
 
-**为什么**：单机单写、单库部署，没有「线上库带数据升级」的增量迁移需求；create_all 的实现成本最低，且不会引入迁移版本表这类额外状态。
+**为什么**：单库部署，没有「线上库带数据升级」的增量迁移需求；create_all 的实现成本最低，且不会引入迁移版本表这类额外状态。
 
 **代价**：create_all 只建不存在的表，不会 ALTER 已存在表。模型改动后旧库与模型不一致，两种方向都会挂：
 
@@ -265,5 +265,5 @@ docker compose restart api worker beat
 
 - [api.md](api.md)：端点与出入参（字段的对外投影）
 - [execution-engine.md](execution-engine.md)：状态写入点（running/success/failed/超时回收）
-- [architecture.md](architecture.md)：进程隔离与单写者约束
+- [architecture.md](architecture.md)：进程隔离与串行执行约束
 - [README.md](README.md)：文档地图与阅读路径；[roadmap.md](roadmap.md)：后续表与演进方向

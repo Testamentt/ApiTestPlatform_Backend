@@ -60,7 +60,12 @@ SessionLocal = sessionmaker(bind=get_engine(), expire_on_commit=False)
 
 
 def init_db() -> None:
-    """启动时建表（仅执行一次，阻塞无妨）。why：单机单写、无增量迁移需求，用 create_all 即可；Alembic 未纳入。"""
+    """启动时建表（仅执行一次，阻塞无妨）。why：无增量迁移需求时用 create_all 即可；Alembic 未纳入。
+
+    注：本系统的 SQLite 并非「单写者」——API 进程与 Worker 进程都会写库（建任务 / 取消 /
+    用例增删改 / 解析入库 / 执行终态回写）。并发写靠 WAL（允许读写并发）+ busy_timeout(5s)
+    （拿不到写锁时最多等 5 秒再报 locked）缓解，而不是靠把写者收敛到一个进程。
+    """
     from app import models  # noqa: F401  # 确保模型注册进 Base.metadata
 
     Base.metadata.create_all(bind=get_engine())

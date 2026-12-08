@@ -54,7 +54,7 @@
 
 ## 生产化与前端 · 生产化与前端增强（已完成）
 
-- [x] Docker Compose（FastAPI + Redis + Worker + SQLite，named volume + 非 root + solo 单写者）
+- [x] Docker Compose（FastAPI + Redis + Worker + SQLite，named volume + 非 root + solo 任务串行）
 - [x] GitHub Actions 三 job（门禁 ruff + pytest + coverage 60/80 + slow e2e + docker-build 验证）
 - [x] 基础鉴权（Bearer Token，值在配置中；401/403 区分，health 免鉴权，/docs 开关）
 - [x] Vue 前端 4 页（仪表盘/用例管理/任务执行/AI 生成）+ 41 单测 + 构建门禁（dev 走 Vite 代理）
@@ -271,7 +271,13 @@
   ④ `test_cases.headers` 从死数据改为真生效——该列有模型字段与 24 行 schema 白名单，渲染层却从未读取，写进去能存能读能过校验就是不生效。现按用例声明渲染请求头，值支持 `<TOKEN>` 占位符在运行时绑定 session fixture（凭证仍不落生成文件）。
   ⑤ `/health` 增加 `worker` 与 `queue_depth`——Worker 缺席是「任务永远 pending 但探针全绿」的典型盲区，此前完全没有探针会报警。探活结果缓存 20s 防止高频广播；`worker=down` 只判 degraded 不判整体不可用（Web API 仍能服务）。
   测试：新增 20 条（supervisor 安全 8 / request_timeout 2 / headers 4 / health 6），其中竞态用例已用「注入无条件赋值」验证过会红。`pytest` 593→613，覆盖率 93.70%。
-- [x] **2026-12-07 全量复跑口径（当前有效）**：`pytest` 613 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.70%**、核心模块 25 个文件逐文件全过 80、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
+- [x] **2026-12-08 配置类型还原 / LLM 预算 / 文档口径 / 编排拆分**：
+  ① `_parse_value` 改为**先查目标字段类型**再还原——此前只按字面形态猜，`TESTPLATFORM_REDIS_PASSWORD=12345678` 被转成 `int`，交给 `str` 字段校验直接 `ValidationError`，**进程起不来**（且报错回显该密码）。所有 str 配置项（password/api_token/jenkins.username/llm.model）都中招；黑名单兜底是死路，正确做法是问字段自己。
+  ② `impact_service.suggest_fix_hints` 补 `deadline`——它跑在**同步 Web 请求线程**（不是 Celery 任务），不传 deadline 时最坏耗时约 `(5+60)×4 + 退避 13 ≈ 273s`，点几次就能把 Web 线程池拖空。预算取 `llm.task_timeout_seconds`，与生成链路同源。
+  ③ SQLite「单写者」口径纠错——API 进程同样在写库（建任务/取消/用例增删改/解析入库），并发写靠 WAL + `busy_timeout(5s)` 缓解，不是靠把写者收敛到一个进程。该错误表述散布 8 个文档 9 处，已统一改为「任务串行执行」并说明真实并发模型。
+  ④ `generation_service._run_generation` 拆分——原 274 行单函数同时管状态迁移/解析/过滤/超时/扫描/LLM/校验/去重/落库/审计/收尾；下沉到 `generation_flow`（`prepare_parsed` / `_process_one_operation` / `persist_accepted_cases` / `score_and_filter` / `build_snapshot`），编排层只留骨架。
+  测试：新增 8 条（env 类型还原 7 / fix-hints deadline 1，含反向守卫），另修正一处测试内 fake 覆写漏传 `deadline` 的签名失配。
+- [x] **2026-12-07 全量复跑口径（当前有效）**：`pytest` 621 passed / 33 deselected（33 = 4 条纯 `slow` e2e + 29 条 `eval`）、覆盖率全项目 **93.35%**、核心模块 26 个文件逐文件全过 80、`ruff check` / `ruff format`、`doc_check`、`doc_hygiene`、`encoding_check`、`check_lock` 全绿。数字的唯一来源是 [README.md](../README.md) §3，本文件其余各节的用例数是**当时批次的实测值**（台账性质，不随迭代回填）。
 - [x] **2026-12-07 审计修复批次（P0/P1 + 门禁加固）**：三项确认的确定性缺陷已修——
   ① confirm 链路把必填 path/query 参数误当 body 必填字段（`_extract_contract` 现单独落 `body_required` 键）；
   ② 影响分析的请求侧指纹不含 method/path（显式 `operationId` 的文档下，改动词/改路由被判「无变化」）；

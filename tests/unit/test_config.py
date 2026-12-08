@@ -257,3 +257,81 @@ def test_docs_enabled_keeps_openapi_endpoint():
     fresh = create_app()
     assert fresh.docs_url == "/docs"
     assert fresh.openapi_url == "/openapi.json"
+
+
+# ---------- env 类型还原：str 字段不得被强转 ----------
+
+
+def test_numeric_password_env_stays_string(monkeypatch):
+    """纯数字密码/令牌必须原样当字符串，不能被 env 解析层转成 int。
+
+    why 是启动级回归：`TESTPLATFORM_REDIS_PASSWORD=12345678` 曾被 `int()` 转成整数，
+    再交给 str 字段校验直接 ValidationError——**进程起不来**，而且报错里还回显了那个密码。
+    所有 str 配置项（password / api_token / jenkins.username / llm.model）都中招。
+    """
+    monkeypatch.setenv("TESTPLATFORM_REDIS_PASSWORD", "12345678")
+    monkeypatch.setenv("TESTPLATFORM_SECURITY_API_TOKEN", "999999")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert settings.redis.password == "12345678"
+        assert settings.security.api_token == "999999"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_stringly_value_stays_string_for_str_field(monkeypatch):
+    """str 字段的 "true" / "123" / "[a,b]" 都该原样保留，不做任何形态推断。"""
+    monkeypatch.setenv("TESTPLATFORM_SECURITY_API_TOKEN", "true")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().security.api_token == "true"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_numeric_field_still_parsed_as_int(monkeypatch):
+    """反向守卫：数字字段仍能从 env 读到数字（别把类型还原修成「一律当字符串」）。"""
+    monkeypatch.setenv("TESTPLATFORM_EXECUTION_REQUEST_TIMEOUT", "25")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().execution.request_timeout == 25
+    finally:
+        get_settings.cache_clear()
+
+
+def test_bool_field_still_parsed(monkeypatch):
+    """布尔字段仍能从 env 读到 bool。"""
+    monkeypatch.setenv("TESTPLATFORM_EXECUTION_AUTH_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().execution.auth_enabled is True
+    finally:
+        get_settings.cache_clear()
+
+
+def test_list_field_still_parsed(monkeypatch):
+    """列表字段仍能解析成列表。"""
+    monkeypatch.setenv("TESTPLATFORM_FRONTEND_CORS_ORIGINS", '["http://a.test"]')
+    get_settings.cache_clear()
+    try:
+        assert get_settings().frontend.cors_origins == ["http://a.test"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_unknown_section_falls_back_to_heuristic():
+    """未建模的 section/field 取不到类型提示时，回退历史推断路径（不抛异常）。"""
+    from app.core.config import _field_type_hint, _parse_value
+
+    assert _field_type_hint("nosuchsection", "x") is None
+    assert _parse_value("42", None) == 42  # 回退：仍按形态推断
+
+
+def test_field_type_hint_resolves_real_fields():
+    """类型提示解析要能剥开 Optional/集合包装，拿到真正用于判定的类型。"""
+    from app.core.config import _field_type_hint
+
+    assert _field_type_hint("security", "api_token") is str
+    assert _field_type_hint("execution", "request_timeout") is int
+    assert _field_type_hint("execution", "auth_enabled") is bool

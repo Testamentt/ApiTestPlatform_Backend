@@ -1,7 +1,9 @@
 # 本项目编码格式：UTF-8（无 BOM）。
-# docker compose up 一键启动：FastAPI + Redis + Celery Worker + SQLite（演示环境，Worker 单写者串行）。
+# docker compose up 一键启动：FastAPI + Redis + Celery Worker + SQLite（演示环境，Worker 串行执行）。
 # 本地开发仍可直跑（README 快速开始）；容器形态用于「一键拉起」演示。
-# 注意：Worker 固定 --pool=solo --concurrency=1 单写者串行写 SQLite，禁止改大（防并发写锁库）。
+# 注意：Worker 固定 --pool=solo --concurrency=1，让**任务执行**串行（并发跑 pytest 子进程会压垮机器）。
+# SQLite 的写并发由 WAL + busy_timeout(5s) 缓解，不是靠「只有一个写者」——
+# API 进程本身也在写库（建任务、取消、用例增删改、文档解析入库）。此处收敛的是执行并发，不是写并发。
 services:
   redis:
     image: redis:7-alpine
@@ -84,7 +86,9 @@ services:
 
   worker:
     build: .
-    # 单写者：Windows 亦可用 --pool=solo；并发写 SQLite 会锁库，必须串行
+    # 串行执行：Windows 亦可用 --pool=solo。why 收敛的是「同时只跑一个 pytest 子进程」，
+    # 不是「SQLite 只有一个写者」——API 进程同样在写库，写并发靠 WAL + busy_timeout 缓解。
+    # 改大 concurrency 会让多个 pytest 子进程同时压机器，与 DB 无关。
     # why 显式 --loglevel=INFO：Celery worker 默认级别是 WARNING，而「Task received/succeeded」
     # 都是 INFO——不设的话容器日志只有启动横幅，任务执行过程完全不可见（排查问题无从下手）。
     command: celery -A app.celery_app:celery_app worker --pool=solo --concurrency=1 --loglevel=INFO

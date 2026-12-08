@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_origin
 from urllib.parse import quote
 
 import yaml
@@ -296,16 +296,62 @@ def _load_yaml_defaults() -> dict[str, Any]:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
-def _parse_value(raw: str) -> Any:
-    """把 env 字符串尽量转为 int/bool/list，转换失败保留字符串（如密码）。"""
+def _parse_value(raw: str, type_hint: type | None = None) -> Any:
+    """把 env 字符串转成目标字段需要的类型。
+
+    why 需要 type_hint：env 值永远是字符串，而这一层要做「尽量还原类型」。此前只按字面形态
+    猜（能解析成 int 就转 int），于是 `TESTPLATFORM_REDIS_PASSWORD=12345678` 会被转成 int，
+    再交给 `str` 字段校验直接 ValidationError——**进程启动失败**，且报错里还回显了那个「密码」。
+    所有 str 类型配置项（password / api_token / jenkins.username / llm.model …）都中招。
+    猜不出来时按黑名单兜底是死路（字段名会持续增长）；正确做法是问目标字段自己。
+    """
+    # why 目标明确是 str 时原样返回：字符串字段不该做任何类型推断，
+    # "true"/"123"/"[a,b]" 都是合法的字符串取值（密码完全可能长这样）。
+    if type_hint is str:
+        return raw
     if raw.lower() in ("true", "false"):
         return raw.lower() == "true"
     if raw.startswith("[") and raw.endswith("]"):
         return [item.strip().strip("\"'") for item in raw[1:-1].split(",") if item.strip()]
+    # why 只有目标不是 str 时才尝试整数转换：这一步原意是让 timeout 之类数字字段能用 env 覆盖
+    if type_hint is int or type_hint is float:
+        try:
+            return int(raw) if type_hint is int else float(raw)
+        except ValueError:
+            return raw
     try:
         return int(raw)
     except ValueError:
         return raw
+
+
+def _field_type_hint(section: str, field: str) -> type | None:
+    """查 Settings 里 section.field 的**裸类型**（剥掉 Optional/Annotated 等包装）。
+
+    取不到时返回 None，由 `_parse_value` 走历史推断路径——即「字段新增但这里没跟上」时
+    行为不倒退，只是回到旧逻辑。
+    """
+    section_field = Settings.model_fields.get(section)
+    if section_field is None:
+        return None
+    section_cls = section_field.annotation
+    fields = getattr(section_cls, "model_fields", None)
+    if not fields or field not in fields:
+        return None
+    annotation = fields[field].annotation
+    # 剥掉集合/注解包装，只关心「最内层是不是 str / int / float」。
+    # 例如 str | None → str；list[str] → list（不参与 str 判定，交给下面的形态推断）
+    origin = get_origin(annotation)
+    if origin in (list, dict, set, tuple):
+        return origin
+    for arg in get_args(annotation):
+        if arg is type(None):
+            continue
+        if get_origin(arg) in (list, dict, set, tuple):
+            return get_origin(arg)
+        if isinstance(arg, type):
+            return arg
+    return annotation if isinstance(annotation, type) else None
 
 
 def _merge_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
@@ -318,7 +364,7 @@ def _merge_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     for key, value in env.items():
         section, _, field = key.partition("_")
         data.setdefault(section, {})
-        data[section][field] = _parse_value(value)
+        data[section][field] = _parse_value(value, _field_type_hint(section, field))
     return data
 
 

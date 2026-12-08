@@ -17,7 +17,7 @@ GenerationService.create_generation_task
 Worker generate_cases_task（soft_time_limit=540 / time_limit=llm.task_timeout_seconds=600，软超时捕获落 FAILED）
   │ parse_openapi（解析器复用）→ 过滤定向 operation_ids（skipped 记录）
   ▼
-逐 operation（串行，worker --pool=solo 单写者）：
+逐 operation（串行，worker 任务串行执行）：
   prompts/v1 渲染 → llm_client.chat_json（response_format=json_object + _extract_json 清洗）
   ▼
 Pydantic 严格校验（GeneratedCase extra="forbid"，operation_id 服务端注入）
@@ -118,12 +118,14 @@ trust_score（血缘可信度，联动点）：手工=100；AI 用例**逐条计
 1. PENDING→RUNNING + started_at（短事务）
 2. parse_openapi(task.document) → 过滤定向 operation_ids：未在 document 的记 skipped_detail（不静默忽略）
 3. 逐 operation（串行）：
-   a. 渲染 prompt → llm_client.chat_json → parsed（Pydantic 校验）
+   a. 渲染 prompt → llm_client.chat_json（带任务级 deadline）→ parsed（Pydantic 校验）
    b. 语义校验（契约反查 method/path/params/body）→ 逐条评分 + 去重 → 批量 add draft → 短事务提交
    c. 形状/语义校验失败 → generation_logs(validation_failed + raw_response) → rejected+1（rejected_detail 记具体错误与逐条 violations）
    d. LLM 异常 → generation_logs(error) → 继续下一个（宽容，不拖垮整批）
 4. result_summary → SUCCESS；致命错误（解析失败）→ FAILED(error_stage="parse")
 ```
+
+**代码落点**：编排骨架在 `generation_service._run_generation`（状态迁移 → 循环 → 终态），单步实现在 `generation_flow`——`prepare_parsed`（解析+定向过滤）、`_process_one_operation`（扫描→LLM→校验→落库）、`persist_accepted_cases`（去重与指纹）、`score_and_filter`（语义校验+评分）、`build_snapshot`（result_summary 契约）。why 拆开：编排函数原为 274 行、同时管十余件事，任何改动都要在两百多行里定位；拆开后「一次操作走完全程」的语义集中一处，编排层只剩循环与终态。
 
 **天然失败路径**：上传空 `{}`/缺 paths 的 Swagger → `parse_openapi` 抛 `INVALID_SWAGGER` → 任务 `failed(error_stage="parse")`，入口即拦截，不产生 draft 不调 LLM——比 LLM 生成坏用例更安全。
 
@@ -145,7 +147,7 @@ trust_score（血缘可信度，联动点）：手工=100；AI 用例**逐条计
 | 采纳率埋点 | 已落地：`test_cases` 增 `generated_task_id` / `generated_fingerprint` / `confirmed_at` 三列——生成时写入任务溯源与**落库后内容**的指纹，confirm 时写 UTC naive 确认时刻；`scripts/gen_stats.py` 输出 `draft_total` / `adopted` / `adoption_rate` / `edit_rate` / `avg_trust_score` / `reject_top`，无样本的比例输出 N/A 而非 0%（「没有 AI 用例」与「一条都没采纳」是两件事）。指纹由 `case_fingerprint()` 单一实现供给生成与统计两侧：两份算法漂移会让 `edit_rate` 恒为 100%，且不报错、不红测试 | 需要判断「被人采纳的用例是否真的可用」时，把 AI 用例首次执行通过率并入统计口径（当前采纳率只反映人工 confirm 行为，不反映执行结果） |
 | 多模型 fallback | 单端点单模型；调用失败记 `rejected` 后继续下一个 operation | 单一端点不可用会造成整批生成失败时引入链式 fallback，届时需先定义「不同模型结果如何取舍」 |
 | 客户端配额 | 只有单机固定窗口限流（`security.rate_limit_per_minute`，按令牌/IP），无按租户的令牌桶与配额分级 | 多租户或公网暴露后按租户拆分配额 |
-| 批量并发 | 逐 operation 串行（`--pool=solo` 单写者） | 换 prefork / 多 Worker 且数据库支持并发写之后再分组并发 |
+| 批量并发 | 逐 operation 串行（`--pool=solo` 任务串行） | 换 prefork / 多 Worker 且数据库支持并发写之后再分组并发 |
 | 质量反馈闭环 | `trust_score` 由契约规则逐条计算，尚未接入真实执行结果 | 积累足够执行样本后，把「AI 用例首次执行通过率」作为校准项 |
 | 多版本 prompt | `PROMPT_VERSION` 写死 `"v1"`，无 A/B 与回滚 | 需要按版本做对比或灰度时，改为按目录加载并在任务上记录版本 |
 | 成本精算 | 按 `llm.cost_per_1k_tokens` 估算单价，不区分模型/缓存命中 | 接入真实价目表或账单核对时按模型分别计价 |

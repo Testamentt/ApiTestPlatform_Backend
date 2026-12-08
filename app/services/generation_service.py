@@ -19,19 +19,21 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
 from app.core.exceptions import AppError
-from app.models.enums import CaseSource, CaseStatus, GenerationStatus
+from app.models.enums import CaseStatus, GenerationStatus
 from app.models.generation_log import GenerationLog
 from app.models.generation_task import GenerationTask
 from app.models.impact_analysis import ImpactAnalysis
 from app.models.test_case import TestCase
 from app.repositories.generation_task_repository import GenerationTaskRepository
 from app.schemas.generate import GeneratedCaseList
-from app.services.case_quality import score_case
 from app.services.dispatcher import dispatch_generation, dispatch_or_fail
-from app.services.generation_validators import (
-    contract_from_operation,
-    has_error,
-    validate_case,
+from app.services.generation_flow import (
+    GenerationCounters,
+    build_snapshot,
+    generation_deadline,
+    persist_accepted_cases,
+    prepare_parsed,
+    score_and_filter,
 )
 from app.utils.llm_client import LlmClient
 from app.utils.openapi_parser import ParsedOperation, parse_openapi
@@ -344,9 +346,15 @@ def run_generation(session_factory, task_id: int, *, llm: LlmClient | None = Non
 
 
 def _run_generation(session_factory, task_id: int, *, llm: LlmClient | None = None) -> None:
-    """Worker 内生成编排（短事务分界）。宽容：单接口失败记 log 继续；致命错误（解析失败）才整任务 FAILED。"""
+    """Worker 内生成编排（短事务分界）。宽容：单接口失败记 log 继续；致命错误（解析失败）才整任务 FAILED。
+
+    why 拆成「准备 / 单接口处理 / 收尾」三段并下沉到 generation_flow：
+    这段编排原本 274 行、同时管状态迁移、解析、过滤、超时、扫描、LLM、校验、
+    去重、落库与审计——任何改动都要在两百多行里定位。现在这里只剩循环骨架。
+    """
     llm = llm or LlmClient()
     cost_per_1k = llm.settings.cost_per_1k_tokens
+    counters = GenerationCounters()
 
     # 短事务①：PENDING→RUNNING
     with session_factory() as s:
@@ -359,264 +367,173 @@ def _run_generation(session_factory, task_id: int, *, llm: LlmClient | None = No
 
     # 解析（无 Session，CPU 密集不占连接）
     try:
-        parsed = parse_openapi(task.document)
+        prepared = prepare_parsed(task.document, task.operation_ids)
     except AppError as e:
         _fail(session_factory, task_id, "parse", str(e.detail))
         return
 
-    # 定向过滤：未在 document 找到的记 skipped（不静默忽略，加分项）
-    ops_map = {op.operation_id: op for op in parsed.operations}
-    target_ids = parsed.operation_ids
-    skipped_by_filter = 0
-    skipped_detail: list[str] = []
-    if task.operation_ids:
-        wanted = set(task.operation_ids)
-        target_ids = [oid for oid in parsed.operation_ids if oid in wanted]
-        skipped = sorted(wanted - set(parsed.operation_ids))
-        skipped_by_filter = len(skipped)
-        skipped_detail = [f"operation_id '{x}' not found in document" for x in skipped]
+    counters.skipped_by_filter = prepared.skipped_by_filter
+    counters.skipped_detail = prepared.skipped_detail
 
-    warnings_any = bool(parsed.warnings)
     system = load_system_prompt()
     json_schema = json.dumps(GeneratedCaseList.model_json_schema(), ensure_ascii=False)
+    deadline = generation_deadline()
 
-    generated = draft_created = rejected = 0
-    rejected_detail: list[dict] = []
-    cost_total = 0.0
-    redacted_total = 0  # 输出脱敏命中总数（进 result_summary，可审计）
-    # why：任务级时间预算必须由任务自己守——Celery 的 soft/hard time_limit 在
-    # `--pool=solo`（Windows 本地与 docker-compose 都用它）下被静默关闭（官方文档：切换到非 prefork 池
-    # 会静默关闭 soft_timeout 等特性；实测 soft=3s 对 10s 任务毫无效果），此前这条链路没有任何总时长上限，
-    # 338 个 operation 串行循环可以跑几小时。检查点放在每个 operation 之前——超时最多多花"一个 operation
-    # 的 LLM 预算"（llm.connect_timeout/read_timeout × 重试次数）。
-    deadline = monotonic() + get_settings().llm.task_timeout_seconds
-
-    def _snapshot(**extra) -> dict:
-        return {
-            "generated": generated,
-            "draft_created": draft_created,
-            "rejected": rejected,
-            # why 把「失败数」单列一个键：`rejected` 是计数，`partial` 是它推导出的**结论**。
-            # 消费方（前端/报表）只关心「这次交付完整不完整」，让它自己拿 rejected > 0 去判断，
-            # 口径就会散落在每个调用点；这里一次判完，语义唯一。
-            "failed_operations": rejected,
-            # why 用 `> 0` 而不是「有部分成功」：全失败也算 partial——两种情况的处置都是
-            # 「任务有产出但缺了接口」，需要人看一眼；把它排除会让「0 条草稿 + 3 个接口全拒」
-            # 落进「完整成功」的桶，是最不该被当成成功的一种结局。
-            # 边界：超时路径（_snapshot(timed_out=True)）中断时未跑到的接口不在这里计数——
-            # 那条路径的事实由 `timed_out` 键单独承载，两个信号各管一类「不完整」，不互相冒充。
-            "partial": rejected > 0,
-            "rejected_detail": rejected_detail,
-            "skipped_by_filter": skipped_by_filter,
-            "skipped_detail": skipped_detail,
-            "prompt_version": PROMPT_VERSION,
-            "cost_total": round(cost_total, 6),
-            "redacted": redacted_total,  # LLM 输出被脱敏的片段数（0 = 未命中）
-            **extra,
-        }
-
-    for op_id in target_ids:
+    for op_id in prepared.target_ids:
         if monotonic() >= deadline:
             _fail(
                 session_factory,
                 task_id,
                 "timeout",
                 f"生成超时（>{get_settings().llm.task_timeout_seconds}s）："
-                f"已处理 {generated + rejected}/{len(target_ids)} 个接口，同输入可重试",
-                summary=_snapshot(timed_out=True, timed_out_at=op_id),
+                f"已处理 {counters.generated + counters.rejected}/{len(prepared.target_ids)} 个接口，"
+                f"同输入可重试",
+                summary=build_snapshot(counters, timed_out=True, timed_out_at=op_id),
             )
             return
-        op = ops_map[op_id]
-        op_json = _operation_to_json(op)
-        user = render_user_prompt(op_json, json_schema)
-        # 敏感扫描：**只扫注入的数据面**（operation 结构化描述）——此前扫整段渲染后
-        # prompt，模板/JSON Schema 文本里出现关键词会误拦全部 operation（扫描面过宽）。
-        risk = _scan_prompt_risk(op_json)
-        if risk:
-            logger.warning("operation %s prompt 命中敏感扫描，已拦截: %s", op_id, risk)
-            _write_log(
-                session_factory,
-                task_id=task_id,
-                op_id=op_id,
-                model=llm.settings.model,
-                status="error",
-                error=f"敏感信息扫描拦截: {risk}",
-            )
-            rejected += 1
-            rejected_detail.append({"operation_id": op_id, "reason": f"敏感扫描拦截: {risk}"})
-            continue
-        start = monotonic()
-        try:
-            # 把任务级 deadline 透传给 llm_client——单次调用（含重试）被剩余预算钳位，
-            # 不再出现"检查点之间又花掉一个完整 LLM 预算"的粗粒度超时
-            parsed_cases, usage = llm.chat_json(
-                system, user, schema=GeneratedCaseList, deadline=deadline
-            )
-        except AppError as e:
-            latency_ms = int((monotonic() - start) * 1000)
-            if e.code == "LLM_VALIDATION_FAILED":
-                # 校验失败同样落库（不建坏用例）+ raw_response + 具体错误
-                _write_log(
-                    session_factory,
-                    task_id=task_id,
-                    op_id=op_id,
-                    model=llm.settings.model,
-                    status="validation_failed",
-                    latency_ms=latency_ms,
-                    raw=getattr(e, "raw_response", None),
-                    error=str(e.detail),
-                )
-                reason = "校验失败: " + str(e.detail)[:100]
-            else:
-                _write_log(
-                    session_factory,
-                    task_id=task_id,
-                    op_id=op_id,
-                    model=llm.settings.model,
-                    status="error",
-                    latency_ms=latency_ms,
-                    error=str(e.detail),
-                )
-                reason = "LLM 失败: " + str(e.detail)[:100]
-            rejected += 1
-            rejected_detail.append({"operation_id": op_id, "reason": reason})
-            continue  # 宽容：单接口失败不拖垮整批
-        latency_ms = int((monotonic() - start) * 1000)
-
-        # 语义校验：按 operation 契约反向核对 LLM 输出。
-        # why 放在落库前而不是执行前：打错接口的用例一旦进 draft，人工审核只看 name
-        # 就会 confirm 进执行池；拒在入库口才真正阻断「DELETE 打到 GET 接口」的路径。
-        contract = contract_from_operation(op)
-        accepted: list = []
-        for c in parsed_cases.cases:
-            violations = validate_case(c, contract)
-            if has_error(violations):
-                rejected += 1
-                rejected_detail.append(
-                    {
-                        "operation_id": op_id,
-                        "reason": "语义校验未通过: "
-                        + "; ".join(v.detail for v in violations if v.level == "error"),
-                        "violations": [
-                            {"rule": v.rule, "level": v.level, "detail": v.detail}
-                            for v in violations
-                        ],
-                    }
-                )
-                continue
-            # 逐条评分：分数与扣分原因都随用例走（document 级 warnings 只是其中一项）
-            quality = score_case(
-                violations,
-                has_field_assertion=any(
-                    (a.path if hasattr(a, "path") else a.get("path")) != "status_code"
-                    for a in c.assertions
-                ),
-                op_has_warnings=warnings_any,
-            )
-            accepted.append((c, quality))
-
-        if not accepted:
-            # 该 operation 的产出全部被语义校验拒掉——仍要写审计日志（不静默）
-            _write_log(
-                session_factory,
-                task_id=task_id,
-                op_id=op_id,
-                model=llm.settings.model,
-                status="validation_failed",
-                latency_ms=latency_ms,
-                raw=None,
-                error="语义校验拒绝了该接口的全部用例",
-            )
-            continue
-
-        usage_dict = {
-            "prompt_tokens": usage.prompt_tokens,
-            "completion_tokens": usage.completion_tokens,
-            "total_tokens": usage.total_tokens,
-        }
-        cost = round(usage.total_tokens * cost_per_1k / 1000, 6)
-        # why：counter 是可变容器（Python 闭包不能重绑定外层变量）——累计本条用例被脱敏的片段数
-        redactions = [0]
-        # why：本次 LLM 输出内部的重复（同一 operation 一次返回多条相同用例）在内存里判，
-        # 跨次重复再查库——两者都不是「新增草稿」，都要计入跳过
-        seen_fingerprints: set[str] = set()
-        with session_factory() as s:
-            for c, quality in accepted:
-                # 跨次去重：同接口已有相同「请求 + 期望」的用例则跳过。
-                # why：重复生成会反复灌同样的 draft，人工审核被迫逐条比对
-                fingerprint = case_fingerprint(c)
-                if fingerprint in seen_fingerprints or _fingerprint_exists(s, op_id, fingerprint):
-                    skipped_detail.append(
-                        f"operation_id '{op_id}' 已存在相同请求与期望的用例，跳过重复用例"
-                    )
-                    skipped_by_filter += 1
-                    continue
-                seen_fingerprints.add(fingerprint)
-                case = TestCase(
-                    name=_sanitize_llm_field(c.name, counter=redactions),
-                    method=c.method,
-                    path=_sanitize_llm_field(c.path, counter=redactions),
-                    operation_id=op_id,  # 【防幻觉】服务端注入，不信任 LLM 输出
-                    params=_sanitize_llm_field(c.params or None, counter=redactions),
-                    body=_sanitize_llm_field(c.body, counter=redactions),
-                    expected_status=c.expected_status,
-                    # why：必须显式传 case_type。少了这一行，LLM 产出的 anonymous /
-                    # invalid_token 会被列的 server_default('positive') 覆盖——能力做了、
-                    # prompt 也要求了，却在落库这一步被静默降级成 positive。
-                    # 这是评估集的 case_type 分布实测出来的：直接调 LLM 拿得到三种类型，
-                    # 走完整服务链路落库后 100% 变 positive。
-                    case_type=c.case_type,
-                    # why：AssertionItem → dict 落 JSON 列；value 仍过 LLM 清洗（防存储注入），
-                    # path/op 已被 schema 白名单约束无需清洗
-                    assertions=[
-                        _sanitize_llm_field(a.model_dump(), counter=redactions)
-                        for a in c.assertions
-                    ],
-                    status=CaseStatus.DRAFT,  # draft 恒为，人工 confirm 才 active
-                    source=CaseSource.AI,
-                    trust_score=quality.score,
-                    quality_flags=[f.to_dict() for f in quality.flags] or None,
-                )
-                case.generated_task_id = task_id
-                # why 指纹按**清洗后**的字段算，而不是上面去重用的 raw `c`：LLM 输出若命中脱敏，
-                # 落库内容与 raw 不同；按 raw 存快照会让这条用例在统计侧永远显示「被人改过」，
-                # 而它其实一直是库里的原样。快照必须描述「库里存了什么」，不是「LLM 说了什么」。
-                case.generated_fingerprint = case_fingerprint(case)
-                s.add(case)
-                draft_created += 1
-            s.add(
-                GenerationLog(
-                    generation_task_id=task_id,
-                    operation_id=op_id,
-                    model=llm.settings.model,
-                    prompt_version=PROMPT_VERSION,
-                    status="success",
-                    usage=usage_dict,
-                    latency_ms=latency_ms,
-                    cost_estimate=cost,
-                )
-            )
-            s.commit()
-        if redactions[0]:
-            # why：脱敏是"改写用户数据"，必须留痕——否则排查"为什么用例里出现 [REDACTED]"无迹可循
-            logger.warning("operation %s LLM 输出命中敏感片段，已脱敏 %d 处", op_id, redactions[0])
-            redacted_total += redactions[0]
-        generated += 1
-        # why：draft_created 由落库循环逐条递增——语义校验拒掉与去重跳过的用例
-        # 都不该计入「新增草稿」，否则 result_summary 会与实际库内行数对不上
-        cost_total += cost
+        op = prepared.ops_map[op_id]
+        _process_one_operation(
+            session_factory,
+            task_id=task_id,
+            op=op,
+            system=system,
+            json_schema=json_schema,
+            deadline=deadline,
+            counters=counters,
+            model=llm.settings.model,
+            cost_per_1k=cost_per_1k,
+            warnings_any=prepared.warnings_any,
+            llm=llm,
+        )
 
     # 收尾：result_summary + SUCCESS
     with session_factory() as s:
         task = s.get(GenerationTask, task_id)
         if task is None:
             return
-        task.operation_count = generated
+        task.operation_count = counters.generated
         task.prompt_version = PROMPT_VERSION  # 任务层版本溯源（此前该列从未写入）
-        task.result_summary = _snapshot()
+        task.result_summary = build_snapshot(counters)
         task.status = GenerationStatus.SUCCESS.value
         task.finished_at = _utcnow()
         s.commit()
+
+
+def _process_one_operation(
+    session_factory,
+    *,
+    task_id: int,
+    op: ParsedOperation,
+    system: str,
+    json_schema: str,
+    deadline: float,
+    counters: GenerationCounters,
+    model: str,
+    cost_per_1k: float,
+    warnings_any: bool,
+    llm: LlmClient,
+) -> bool:
+    """处理单个 operation：敏感扫描 → LLM → 语义校验 → 落库。返回是否产出了草稿。
+
+    why 抽出来：这段是「一个接口走完全程」的完整语义，与编排层的循环/终态无关。
+    任何一步改动（扫描面、超时透传、校验口径、去重策略）都只影响这一个函数。
+    """
+    op_id = op.operation_id
+    op_json = _operation_to_json(op)
+    user = render_user_prompt(op_json, json_schema)
+    # 敏感扫描：**只扫注入的数据面**（operation 结构化描述）——此前扫整段渲染后的
+    # prompt，模板/JSON Schema 文本里出现关键词会误拦全部 operation（扫描面过宽）。
+    risk = _scan_prompt_risk(op_json)
+    if risk:
+        logger.warning("operation %s prompt 命中敏感扫描，已拦截: %s", op_id, risk)
+        _write_log(
+            session_factory,
+            task_id=task_id,
+            op_id=op_id,
+            model=model,
+            status="error",
+            error=f"敏感信息扫描拦截: {risk}",
+        )
+        counters.rejected += 1
+        counters.rejected_detail.append({"operation_id": op_id, "reason": f"敏感扫描拦截: {risk}"})
+        return False
+
+    start = monotonic()
+    try:
+        # 把任务级 deadline 透传给 llm_client——单次调用（含重试）被剩余预算钳位，
+        # 不再出现「检查点之间又花掉一个完整 LLM 预算」的粗粒度超时
+        parsed_cases, usage = llm.chat_json(
+            system, user, schema=GeneratedCaseList, deadline=deadline
+        )
+    except AppError as e:
+        latency_ms = int((monotonic() - start) * 1000)
+        if e.code == "LLM_VALIDATION_FAILED":
+            # 校验失败同样落库（不建坏用例）+ raw_response + 具体错误
+            _write_log(
+                session_factory,
+                task_id=task_id,
+                op_id=op_id,
+                model=model,
+                status="validation_failed",
+                latency_ms=latency_ms,
+                raw=getattr(e, "raw_response", None),
+                error=str(e.detail),
+            )
+            reason = "校验失败: " + str(e.detail)[:100]
+        else:
+            _write_log(
+                session_factory,
+                task_id=task_id,
+                op_id=op_id,
+                model=model,
+                status="error",
+                latency_ms=latency_ms,
+                error=str(e.detail),
+            )
+            reason = "LLM 失败: " + str(e.detail)[:100]
+        counters.rejected += 1
+        counters.rejected_detail.append({"operation_id": op_id, "reason": reason})
+        return False  # 宽容：单接口失败不拖垮整批
+    latency_ms = int((monotonic() - start) * 1000)
+
+    accepted, rejected_entries = score_and_filter(parsed_cases, op, op_has_warnings=warnings_any)
+    counters.rejected += len(rejected_entries)
+    counters.rejected_detail.extend(rejected_entries)
+
+    if not accepted:
+        # 该 operation 的产出全部被语义校验拒掉——仍要写审计日志（不静默）
+        _write_log(
+            session_factory,
+            task_id=task_id,
+            op_id=op_id,
+            model=model,
+            status="validation_failed",
+            latency_ms=latency_ms,
+            raw=None,
+            error="语义校验拒绝了该接口的全部用例",
+        )
+        return False
+
+    with session_factory() as s:
+        persist_accepted_cases(
+            s,
+            task_id=task_id,
+            op_id=op_id,
+            accepted=accepted,
+            usage=usage,
+            latency_ms=latency_ms,
+            counters=counters,
+            model=model,
+            cost_per_1k=cost_per_1k,
+            fingerprint_exists=_fingerprint_exists,
+            case_fingerprint=case_fingerprint,
+            sanitize=_sanitize_llm_field,
+        )
+        s.commit()
+    counters.generated += 1
+    # why draft_created 由落库循环逐条递增——语义校验拒掉与去重跳过的用例
+    # 都不该计入「新增草稿」，否则 result_summary 会与实际库内行数对不上
+    return True
 
 
 class GenerationService:
