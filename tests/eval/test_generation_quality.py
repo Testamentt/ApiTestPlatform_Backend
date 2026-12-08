@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import statistics
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -727,9 +728,28 @@ def test_baseline_is_complete_and_matches_current_prompt():
     assert baseline["prompt_sha256"] == _prompt_fingerprint(), (
         "prompt 文本已变更但 baseline 未重新生成（版本号未必会变，所以这里比对内容哈希）"
     )
-    assert baseline["model"] == get_settings().llm.model, (
-        f"模型已从 {baseline['model']} 变为 {get_settings().llm.model}，请重新生成基线"
-    )
+
+    # why 模型这一条只在「本环境真会跑 live 用例」时才强制：基线绑定的是「哪个模型产出的分数」，
+    # 而 live 用例（test_generation_quality / test_adoption_baseline_does_not_regress）在无 key 时
+    # 全部 skip——拿不到产出的环境里再卡模型名，等于用 A 环境的配置去否决 B 环境的 CI：
+    # 本地 .env 配了 deepseek/deepseek-v4.1-flash 生成基线，CI 无 .env 走代码默认 deepseek-chat，
+    # 于是「同一份代码」在本地绿、在 CI 红，且红的原因与代码质量无关。
+    # 真正会因模型变化而失真的相对阈值只存在于 live 路径，那里必须仍然守住（见下方 SKIP 分支说明）。
+    configured_model = get_settings().llm.model
+    has_key = bool(os.getenv(get_settings().llm.api_key_env, "").strip())
+    if has_key:
+        assert baseline["model"] == configured_model, (
+            f"模型已从 {baseline['model']} 变为 {configured_model}，"
+            "当前环境会真跑 live 用例，相对阈值必须基于同一模型的基线——请重新生成基线"
+        )
+    elif baseline["model"] != configured_model:
+        # 无 key：live 用例会 skip，相对阈值不参与判定，此处只记录差异（不判红）
+        warnings.warn(
+            f"基线模型 {baseline['model']!r} 与当前配置 {configured_model!r} 不一致；"
+            "本环境无 LLM key，live 用例跳过，故不判失败。"
+            "若要在该环境跑 live 用例，请先用同一模型重新生成基线。",
+            stacklevel=2,
+        )
 
     total = baseline["total"]
     for key in (
