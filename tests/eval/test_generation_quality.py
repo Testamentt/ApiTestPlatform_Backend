@@ -93,14 +93,22 @@ _LIVE_REQUIRED_KEYS = (
 
 # ------------------------------------------------------------------ 公共工具
 def _prompt_fingerprint() -> str:
-    """prompt 指纹：三个模板文件的内容哈希。
+    """prompt 指纹：三个模板文件的内容哈希（**换行归一化后**）。
 
     why 不只依赖 PROMPT_VERSION：本轮 task-2 改了 system.md 却仍叫 v1——版本号是人工维护的，
     会滞后。基线必须绑定「实际 prompt 文本」，否则 prompt 一改，旧 baseline 会在无意间失效。
+
+    why 必须归一化换行：`read_bytes()` 的哈希对 CRLF/LF 敏感，而同一份内容在不同机器上
+    检出的换行不同——仓库里存的是 CRLF（`git show HEAD:prompts/v1/system.md` 可见），
+    Windows 工作区原样是 CRLF，Linux/CI 检出会转成 LF。于是同一份 prompt 在两个平台
+    算出两个哈希，基线只能绑定其中一个：本机生成时记 CRLF 版 51d1928a…，
+    CI 算出 LF 版 d08a0446…，门禁在 CI 上恒定红——而这与 prompt 是否真被改过毫无关系。
+    归一化到 LF 后，哈希只反映「模板内容」，不反映「检出时的换行风格」。
     """
     digest = hashlib.sha256()
     for name in ("system.md", "user.md", "boundary_rules.md"):
-        digest.update((PROMPTS_DIR / PROMPT_VERSION / name).read_bytes())
+        raw = (PROMPTS_DIR / PROMPT_VERSION / name).read_bytes()
+        digest.update(raw.replace(b"\r\n", b"\n"))
     return digest.hexdigest()
 
 
